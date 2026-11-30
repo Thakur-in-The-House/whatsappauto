@@ -1,0 +1,10 @@
+{
+  "name": "wabot-mobile-engine",
+  "version": "2.0.0",
+  "description": "Embedded lightweight Node.js engine for WABot Pro Android",
+  "main": "main.js",
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.9",
+    "qrcode": "^1.5.4"
+  }
+}

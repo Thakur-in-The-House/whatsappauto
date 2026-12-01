@@ -84,7 +84,11 @@ export default function App() {
   // ─── Activation ───
   async function handleActivate() {
     setErrorMsg('');
-    const targetUrl = adminUrl.trim().replace(/\/+$/, '');
+    let targetUrl = adminUrl.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/\/+$/, '');
+    if (targetUrl && !/^https?:\/\//i.test(targetUrl)) {
+      targetUrl = `https://${targetUrl}`;
+    }
+    setAdminUrl(targetUrl);
     try {
       const data = await engine.activate(targetUrl, {
         customerId: customerId.trim(),
@@ -94,7 +98,7 @@ export default function App() {
       engine.state.settings = { ...engine.state.settings, adminUrl: targetUrl };
       await saveState();
       engine.startHeartbeat(targetUrl);
-      Alert.alert('✅ Activated!', `Welcome, ${data.customer?.name || 'Customer'}!`);
+      Alert.alert('✅ Activated!', `Welcome, ${data.customer?.businessName || 'Customer'}!`);
     } catch (err) {
       setErrorMsg(err.message);
     }

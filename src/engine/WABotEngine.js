@@ -6,6 +6,7 @@ const ENGINE_VERSION = '1.0.0';
 class WABotEngine {
   constructor() {
     this.state = {
+      deviceId: null,
       license: { token: null, publicKey: null, customer: null },
       flow: { steps: [] },
       sessions: {},
@@ -20,6 +21,19 @@ class WABotEngine {
     this.lockReason = null;
     this.ws = null;
     this.retryTimeout = null;
+  }
+
+  getDeviceId() {
+    if (!this.state.deviceId) {
+      this.state.deviceId = `android-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+    }
+    return this.state.deviceId;
+  }
+
+  decodeJwtPayload(segment) {
+    const base64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = base64.length % 4 === 0 ? '' : '='.repeat(4 - (base64.length % 4));
+    return JSON.parse(atob(base64 + pad));
   }
 
   // ─── Persistence via AsyncStorage ───
@@ -50,21 +64,21 @@ class WABotEngine {
     if (!token) return { valid: false, reason: 'No license token' };
 
     try {
-      // Decode JWT payload (middle segment) without crypto verification
-      // Full Ed25519 verification happens on heartbeat with the Super Admin
       const parts = token.split('.');
       if (parts.length !== 3) return { valid: false, reason: 'Invalid token format' };
 
-      const payload = JSON.parse(atob(parts[1]));
+      const payload = this.decodeJwtPayload(parts[1]);
 
-      // Check expiry
       if (payload.exp && Date.now() / 1000 > payload.exp) {
-        return { valid: false, reason: 'License expired' };
+        return { valid: false, reason: 'Offline license expired. Connect to internet to refresh.' };
       }
 
-      // Check suspension
-      if (payload.suspended) {
-        return { valid: false, reason: 'License suspended by admin' };
+      if (payload.planExpiresAt && Date.now() > Date.parse(payload.planExpiresAt)) {
+        return { valid: false, reason: 'Subscription plan expired. Please renew.' };
+      }
+
+      if (payload.status && payload.status !== 'active') {
+        return { valid: false, reason: `License is ${payload.status}` };
       }
 
       return { valid: true, payload };
@@ -86,39 +100,37 @@ class WABotEngine {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
           body: JSON.stringify({
-            customerId: customer?.id,
-            deviceId: `android-${Date.now()}`,
-            metrics: {
-              whatsappStatus: this.waStatus,
-              leadsToday: this.state.submissions.length,
-              activeSessions: Object.keys(this.state.sessions).length,
-              recentErrors: this.state.errors.slice(0, 5)
-            }
+            customerId: customer?.customerId,
+            deviceId: this.getDeviceId(),
+            appVersion: ENGINE_VERSION,
+            engineVersion: ENGINE_VERSION,
+            whatsappStatus: this.waStatus,
+            leadsToday: this.state.submissions.length,
+            activeSessions: Object.keys(this.state.sessions).length,
+            recentErrors: this.state.errors.slice(0, 5)
           })
         });
 
-        if (res.ok) {
-          const data = await res.json();
-          // Handle remote commands
-          if (data.commands && data.commands.length) {
-            for (const cmd of data.commands) {
-              if (cmd === 'restart_engine') {
-                // Will be handled by the React Native component
-                this.pendingCommand = 'restart';
-              } else if (cmd === 'clear_wa_session') {
-                this.pendingCommand = 'clear_session';
-              }
-            }
-          }
-          // Handle suspension
-          if (data.suspended) {
-            this.lockReason = 'Suspended by admin';
-            this.state.license.token = null;
-          }
-          // Handle OTA update
-          if (data.otaVersion && data.otaUrl) {
-            this.pendingOTA = { version: data.otaVersion, url: data.otaUrl };
-          }
+        const text = await res.text();
+        let data = {};
+        try { data = JSON.parse(text); } catch { return; }
+
+        if (data.status && data.status !== 'active') {
+          this.lockReason = data.reason || 'Suspended by admin';
+          this.state.license.token = null;
+          return;
+        }
+
+        if (data.token) {
+          this.state.license.token = data.token;
+        }
+
+        if (data.pendingCommand) {
+          this.pendingCommand = data.pendingCommand;
+        }
+
+        if (data.otaUpdate) {
+          this.pendingOTA = data.otaUpdate;
         }
       } catch (e) {
         // Offline is fine — bot continues working
@@ -131,12 +143,25 @@ class WABotEngine {
 
   // ─── Activation (register with Super Admin) ───
   async activate(adminUrl, { customerId, licenseKey, whatsappNumber }) {
-    const res = await fetch(`${adminUrl}/api/device/activate`, {
+    const res = await fetch(`${adminUrl}/api/device/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customerId, licenseKey, whatsappNumber })
+      body: JSON.stringify({
+        customerId,
+        licenseKey,
+        whatsappNumber,
+        deviceId: this.getDeviceId(),
+        appVersion: ENGINE_VERSION,
+        engineVersion: ENGINE_VERSION
+      })
     });
-    const data = await res.json();
+    const rawText = await res.text();
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error(`Server returned non-JSON (${res.status}). Check your Super Admin URL.`);
+    }
     if (!res.ok) throw new Error(data.error || 'Activation failed');
 
     this.state.license = {

@@ -49,22 +49,24 @@ class WABotNotificationListener : NotificationListenerService() {
     private fun extractLatestMessage(notification: Notification): Pair<String, String>? {
         val extras = notification.extras ?: return null
 
-        // 1. Prefer Android MessagingStyle EXTRA_MESSAGES (accurate when multiple messages arrive)
-        @Suppress("DEPRECATION")
-        val rawMessages: Array<Parcelable>? = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        if (rawMessages != null && rawMessages.isNotEmpty()) {
-            val lastBundle = rawMessages.last() as? Bundle
-            if (lastBundle != null) {
-                val msgText = lastBundle.getCharSequence("text")?.toString()?.trim() ?: ""
-                val msgSender = (
-                    lastBundle.getCharSequence("sender")?.toString()
-                        ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-                        ?: ""
-                    ).trim()
+        // 1. Prefer Android MessagingStyle EXTRA_MESSAGES (API 24+, accurate when multiple messages arrive)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            @Suppress("DEPRECATION")
+            val rawMessages: Array<Parcelable>? = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            if (rawMessages != null && rawMessages.isNotEmpty()) {
+                val lastBundle = rawMessages.last() as? Bundle
+                if (lastBundle != null) {
+                    val msgText = lastBundle.getCharSequence("text")?.toString()?.trim() ?: ""
+                    val msgSender = (
+                        lastBundle.getCharSequence("sender")?.toString()
+                            ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                            ?: ""
+                        ).trim()
 
-                if (msgSender.equals("You", ignoreCase = true)) return null
-                if (msgSender.isNotEmpty() && msgText.isNotEmpty()) {
-                    return Pair(msgSender, msgText)
+                    if (msgSender.equals("You", ignoreCase = true)) return null
+                    if (msgSender.isNotEmpty() && msgText.isNotEmpty()) {
+                        return Pair(msgSender, msgText)
+                    }
                 }
             }
         }
@@ -130,10 +132,16 @@ class WABotNotificationListener : NotificationListenerService() {
         recentMessages[dedupKey] = now
 
         if (recentMessages.size > 200) {
-            recentMessages.entries.removeIf { now - it.value > 60_000L }
+            val it = recentMessages.entries.iterator()
+            while (it.hasNext()) {
+                if (now - it.next().value > 60_000L) it.remove()
+            }
         }
         if (pendingReplies.size > 200) {
-            pendingReplies.entries.removeIf { now - it.value.updatedAt > 1_800_000L }
+            val it = pendingReplies.entries.iterator()
+            while (it.hasNext()) {
+                if (now - it.next().value.updatedAt > 1_800_000L) it.remove()
+            }
         }
 
         // Store/refresh the reply target for this specific chatId

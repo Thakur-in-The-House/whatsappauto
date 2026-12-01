@@ -38,7 +38,7 @@ jobs:
       - name: Install Node dependencies
         run: |
           npm install
-          cd nodejs-assets/nodejs-project && npm install --omit=dev
+          cd nodejs-assets/nodejs-project && npm install --omit=dev --ignore-scripts
 
       - name: Patch nodejs-mobile-react-native for AGP 8
         run: |

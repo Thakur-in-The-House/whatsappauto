@@ -40,11 +40,28 @@ jobs:
           npm install
           cd nodejs-assets/nodejs-project && npm install --omit=dev
 
+      - name: Patch nodejs-mobile-react-native for AGP 8
+        run: |
+          node -e '
+            const fs = require("fs");
+            const bgPath = "node_modules/nodejs-mobile-react-native/android/build.gradle";
+            const manPath = "node_modules/nodejs-mobile-react-native/android/src/main/AndroidManifest.xml";
+            let bg = fs.readFileSync(bgPath, "utf8");
+            if (!bg.includes("namespace")) {
+              const man = fs.readFileSync(manPath, "utf8");
+              const m = man.match(/package="([^"]+)"/);
+              const ns = m ? m[1] : "com.janeasystems.rn_nodejs_mobile";
+              bg = bg.replace(/android\s*\{/, `android {\n    namespace "${ns}"`);
+              fs.writeFileSync(bgPath, bg);
+              console.log("Patched namespace:", ns);
+            }
+          '
+
       - name: Build Release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

@@ -27,6 +27,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
 
   // Activation
+  const [adminUrl, setAdminUrl] = useState(SUPER_ADMIN_URL);
   const [customerId, setCustomerId] = useState('');
   const [licenseKey, setLicenseKey] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
@@ -49,6 +50,8 @@ export default function App() {
   useEffect(() => {
     (async () => {
       await engine.load(AsyncStorage);
+      const savedAdminUrl = engine.state.settings?.adminUrl || SUPER_ADMIN_URL;
+      setAdminUrl(savedAdminUrl);
       setFlow(engine.state.flow);
       setSubmissions(engine.state.submissions);
       setStatus(engine.getStatus());
@@ -61,7 +64,7 @@ export default function App() {
 
       // Start heartbeat if licensed
       if (engine.state.license.token) {
-        engine.startHeartbeat(SUPER_ADMIN_URL);
+        engine.startHeartbeat(savedAdminUrl);
       }
     })();
 
@@ -81,14 +84,16 @@ export default function App() {
   // ─── Activation ───
   async function handleActivate() {
     setErrorMsg('');
+    const targetUrl = adminUrl.trim().replace(/\/+$/, '');
     try {
-      const data = await engine.activate(SUPER_ADMIN_URL, {
+      const data = await engine.activate(targetUrl, {
         customerId: customerId.trim(),
         licenseKey: licenseKey.trim(),
         whatsappNumber: whatsappNumber.trim()
       });
+      engine.state.settings = { ...engine.state.settings, adminUrl: targetUrl };
       await saveState();
-      engine.startHeartbeat(SUPER_ADMIN_URL);
+      engine.startHeartbeat(targetUrl);
       Alert.alert('✅ Activated!', `Welcome, ${data.customer?.name || 'Customer'}!`);
     } catch (err) {
       setErrorMsg(err.message);
@@ -178,6 +183,14 @@ export default function App() {
             {status.lockReason || 'Enter your Customer ID, License Key & WhatsApp Number.'}
           </Text>
           {errorMsg ? <Text style={styles.error}>{errorMsg}</Text> : null}
+          <TextInput
+            style={styles.input}
+            placeholder="Super Admin URL (https://...)"
+            placeholderTextColor="#94a3b8"
+            autoCapitalize="none"
+            value={adminUrl}
+            onChangeText={setAdminUrl}
+          />
           <TextInput
             style={styles.input}
             placeholder="Customer ID (e.g. CUST-1042)"

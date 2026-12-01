@@ -11,7 +11,9 @@ import {
   Alert,
   Platform,
   StatusBar,
-  ActivityIndicator
+  ActivityIndicator,
+  DeviceEventEmitter,
+  AppState
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import WABotEngine from './src/engine/WABotEngine';
@@ -46,12 +48,28 @@ export default function App() {
   // Data
   const [submissions, setSubmissions] = useState([]);
 
+  // WhatsApp Notification Auto-Reply
+  const [notifAccessEnabled, setNotifAccessEnabled] = useState(false);
+  const [autoReplyEnabled, setAutoReplyEnabled] = useState(true);
+
+  async function refreshNotifPermission() {
+    if (Platform.OS === 'android' && WABotService?.isNotificationListenerEnabled) {
+      try {
+        const enabled = await WABotService.isNotificationListenerEnabled();
+        setNotifAccessEnabled(Boolean(enabled));
+        engine.waStatus = enabled && autoReplyEnabled ? 'connected' : 'disconnected';
+      } catch {}
+    }
+  }
+
   // ─── Startup ───
   useEffect(() => {
     (async () => {
       await engine.load(AsyncStorage);
       const savedAdminUrl = engine.state.settings?.adminUrl || SUPER_ADMIN_URL;
       setAdminUrl(savedAdminUrl);
+      const savedAutoReply = engine.state.settings?.autoReplyEnabled !== false;
+      setAutoReplyEnabled(savedAutoReply);
       setFlow(engine.state.flow);
       setSubmissions(engine.state.submissions);
       setStatus(engine.getStatus());
@@ -60,6 +78,8 @@ export default function App() {
       // Start foreground service to keep app alive
       if (Platform.OS === 'android') {
         WABotService?.startAlwaysOnService();
+        WABotService?.setAutoReplyEnabled?.(savedAutoReply);
+        await refreshNotifPermission();
       }
 
       // Start heartbeat if licensed
@@ -68,11 +88,43 @@ export default function App() {
       }
     })();
 
+    // Re-check Notification Access when returning from Android Settings
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refreshNotifPermission();
+      }
+    });
+
+    // Listen for live WhatsApp / WhatsApp Business notifications
+    const waSub = DeviceEventEmitter.addListener('onWhatsAppMessage', async (event) => {
+      if (!event?.replyId || !event?.sender || !event?.text) return;
+      if (!engine.verifyLicense().valid) return;
+      if (engine.state.settings?.autoReplyEnabled === false) return;
+
+      const result = engine.processMessage(event.sender, event.text);
+      const delayMs = Number(engine.state.settings?.replyDelayMs || 800);
+      for (const reply of result.replies || []) {
+        await new Promise((r) => setTimeout(r, delayMs));
+        try {
+          await WABotService?.sendWhatsAppReply(event.replyId, reply);
+        } catch (err) {
+          engine.logError('whatsapp_reply', err?.message || 'Reply failed');
+        }
+      }
+      engine.waStatus = 'connected';
+      setSubmissions([...engine.state.submissions]);
+      await saveState();
+    });
+
     // Refresh status every 3 seconds
     const timer = setInterval(() => {
       setStatus(engine.getStatus());
     }, 3000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      appStateSub.remove();
+      waSub.remove();
+    };
   }, []);
 
   // ─── Auto-save state changes ───
@@ -276,6 +328,41 @@ export default function App() {
             <Text style={styles.subtitle}>
               License: ✅ Valid • Engine v{status.engineVersion}
             </Text>
+            <View style={styles.stepBox}>
+              <Text style={styles.stepType}>WHATSAPP AUTO-REPLY</Text>
+              <Text style={styles.stepText}>
+                {!notifAccessEnabled
+                  ? '⚠️ Notification Access needed to read & reply to WhatsApp'
+                  : autoReplyEnabled
+                  ? '🟢 Active — Replying to WhatsApp & WA Business with your saved Flow'
+                  : '⏸️ Paused — Tap Resume below to enable'}
+              </Text>
+            </View>
+            {Platform.OS === 'android' && !notifAccessEnabled && (
+              <TouchableOpacity
+                style={styles.btnPrimary}
+                onPress={() => WABotService?.openNotificationListenerSettings()}
+              >
+                <Text style={styles.btnText}>🔔 Enable WhatsApp Notification Access</Text>
+              </TouchableOpacity>
+            )}
+            {Platform.OS === 'android' && (
+              <TouchableOpacity
+                style={autoReplyEnabled ? styles.btnSecondary : styles.btnPrimary}
+                onPress={async () => {
+                  const next = !autoReplyEnabled;
+                  setAutoReplyEnabled(next);
+                  engine.state.settings = { ...engine.state.settings, autoReplyEnabled: next };
+                  WABotService?.setAutoReplyEnabled?.(next);
+                  engine.waStatus = notifAccessEnabled && next ? 'connected' : 'disconnected';
+                  await saveState();
+                }}
+              >
+                <Text style={autoReplyEnabled ? styles.btnSecText : styles.btnText}>
+                  {autoReplyEnabled ? '⏸️ Pause WhatsApp Auto-Reply' : '▶️ Resume WhatsApp Auto-Reply'}
+                </Text>
+              </TouchableOpacity>
+            )}
             {Platform.OS === 'android' && (
               <TouchableOpacity
                 style={styles.btnSecondary}

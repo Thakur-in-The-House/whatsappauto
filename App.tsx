@@ -95,25 +95,34 @@ export default function App() {
       }
     });
 
-    // Listen for live WhatsApp / WhatsApp Business notifications
-    const waSub = DeviceEventEmitter.addListener('onWhatsAppMessage', async (event) => {
-      if (!event?.replyId || !event?.sender || !event?.text) return;
+    // Per-chat sequential queue so multiple users never mix or race
+    const chatQueues = {};
+    const waSub = DeviceEventEmitter.addListener('onWhatsAppMessage', (event) => {
+      const chatKey = event?.chatId || event?.replyId || event?.sender;
+      if (!chatKey || !event?.replyId || !event?.text) return;
       if (!engine.verifyLicense().valid) return;
       if (engine.state.settings?.autoReplyEnabled === false) return;
 
-      const result = engine.processMessage(event.sender, event.text);
-      const delayMs = Number(engine.state.settings?.replyDelayMs || 800);
-      for (const reply of result.replies || []) {
-        await new Promise((r) => setTimeout(r, delayMs));
-        try {
-          await WABotService?.sendWhatsAppReply(event.replyId, reply);
-        } catch (err) {
-          engine.logError('whatsapp_reply', err?.message || 'Reply failed');
-        }
-      }
-      engine.waStatus = 'connected';
-      setSubmissions([...engine.state.submissions]);
-      await saveState();
+      const prev = chatQueues[chatKey] || Promise.resolve();
+      chatQueues[chatKey] = prev
+        .then(async () => {
+          const result = engine.processMessage(chatKey, event.text, event.sender);
+          const delayMs = Number(engine.state.settings?.replyDelayMs || 800);
+          for (const reply of result.replies || []) {
+            await new Promise((r) => setTimeout(r, delayMs));
+            try {
+              await WABotService?.sendWhatsAppReply(event.replyId, reply);
+            } catch (err) {
+              engine.logError('whatsapp_reply', err?.message || 'Reply failed');
+            }
+          }
+          engine.waStatus = 'connected';
+          setSubmissions([...engine.state.submissions]);
+          await saveState();
+        })
+        .catch((err) => {
+          engine.logError('chat_queue', err?.message || 'Queue error');
+        });
     });
 
     // Refresh status every 3 seconds

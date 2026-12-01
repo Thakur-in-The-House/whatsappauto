@@ -189,10 +189,10 @@ class WABotEngine {
     );
   }
 
-  completeSession(phoneNumber, session, flow) {
+  completeSession(chatKey, session, flow) {
     const submission = {
       id: `sub_${Date.now()}`,
-      phoneNumber,
+      phoneNumber: session.displayName || chatKey,
       collected: { ...session.collected },
       completedAt: new Date().toISOString(),
       sheetSynced: false
@@ -200,33 +200,39 @@ class WABotEngine {
     this.state.submissions.unshift(submission);
     if (this.state.submissions.length > 500) this.state.submissions.length = 500;
 
-    delete this.state.sessions[phoneNumber];
+    delete this.state.sessions[chatKey];
     this.syncToSheets(submission);
 
     const thankYou = flow.completionMessage || 'Thank you {{name}}! Your details have been saved. ✅';
     return { replies: [this.interpolate(thankYou, submission.collected)], submission };
   }
 
-  processMessage(phoneNumber, text) {
+  processMessage(chatKey, text, displayName = null) {
     const flow = this.state.flow;
     if (!flow.steps || flow.steps.length === 0) {
       return { replies: ['Bot is not configured yet. Please add questions.'] };
     }
 
-    // Get or create session
-    let session = this.state.sessions[phoneNumber];
+    // Get or create isolated session per chatKey
+    let session = this.state.sessions[chatKey];
     if (!session) {
-      session = { stepIndex: 0, collected: {}, startedAt: new Date().toISOString() };
-      this.state.sessions[phoneNumber] = session;
+      session = {
+        stepIndex: 0,
+        collected: {},
+        displayName: displayName || chatKey,
+        startedAt: new Date().toISOString()
+      };
+      this.state.sessions[chatKey] = session;
       const firstStep = flow.steps[0];
       return { replies: [this.interpolate(firstStep.text, session.collected)] };
     }
+    if (displayName) session.displayName = displayName;
 
     // Handle verification / correction state
     if (session.awaitingConfirmation) {
       const clean = text.trim().toLowerCase();
       if (/^(ok|okay|yes|y|confirm|confirmed|correct|done|all ok|haan|ha|thik|sahi)$/.test(clean)) {
-        return this.completeSession(phoneNumber, session, flow);
+        return this.completeSession(chatKey, session, flow);
       }
 
       const editableSteps = flow.steps.filter(s => s.saveAs);
@@ -289,9 +295,14 @@ class WABotEngine {
 
     const currentStep = flow.steps[session.stepIndex];
     if (!currentStep) {
-      delete this.state.sessions[phoneNumber];
-      session = { stepIndex: 0, collected: {}, startedAt: new Date().toISOString() };
-      this.state.sessions[phoneNumber] = session;
+      delete this.state.sessions[chatKey];
+      session = {
+        stepIndex: 0,
+        collected: {},
+        displayName: displayName || chatKey,
+        startedAt: new Date().toISOString()
+      };
+      this.state.sessions[chatKey] = session;
       return { replies: [this.interpolate(flow.steps[0].text, session.collected)] };
     }
 
@@ -314,7 +325,7 @@ class WABotEngine {
         session.awaitingConfirmation = true;
         return { replies: [this.buildVerificationMessage(flow, session.collected)] };
       }
-      return this.completeSession(phoneNumber, session, flow);
+      return this.completeSession(chatKey, session, flow);
     }
 
     // Send next question

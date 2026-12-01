@@ -78,6 +78,11 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.wabotmobileapp"
+    packagingOptions {
+        jniLibs {
+            pickFirsts += ['**/libc++_shared.so']
+        }
+    }
     defaultConfig {
         applicationId "com.wabotmobileapp"
         minSdkVersion rootProject.ext.minSdkVersion

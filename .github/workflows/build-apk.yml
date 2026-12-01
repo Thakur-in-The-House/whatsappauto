@@ -33,10 +33,12 @@ jobs:
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
       - name: Install Node dependencies
-        run: npm install
+        run: |
+          npm install
+          cd nodejs-assets/nodejs-project && npm install --omit=dev
 
       - name: Build Release APK
         working-directory: android

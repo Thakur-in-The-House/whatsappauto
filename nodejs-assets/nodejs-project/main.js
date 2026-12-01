@@ -6,16 +6,34 @@ const { processMobileMessage } = require('./flow-engine');
 const { appendRowLite } = require('./sheets-lite');
 const { MobileLicenseGuard } = require('./license-guard');
 
-const DATA_DIR = process.env.WABOT_DATA_DIR || path.join(__dirname, 'data');
-const ADMIN_URL = process.env.SUPER_ADMIN_URL || 'http://127.0.0.1:4000';
-const DEVICE_ID = process.env.MOBILE_DEVICE_ID || 'android-device-001';
+let defaultDataDir = path.join(__dirname, 'data');
+try {
+  const rnBridge = require('rn-bridge');
+  if (rnBridge && rnBridge.app && typeof rnBridge.app.datadir === 'function') {
+    defaultDataDir = path.join(rnBridge.app.datadir(), 'wabot-data');
+  }
+} catch {
+  // Running outside nodejs-mobile (e.g. local Node test)
+}
 
+const DATA_DIR = process.env.WABOT_DATA_DIR || defaultDataDir;
 const store = new MobileStore(DATA_DIR);
+
+if (!store.state.deviceId) {
+  store.state.deviceId = `android-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+  store.save();
+}
+
+const ADMIN_URL = process.env.SUPER_ADMIN_URL || store.state.settings?.adminUrl || 'https://admin.yourdomain.com';
+const DEVICE_ID = process.env.MOBILE_DEVICE_ID || store.state.deviceId;
+
 let sock = null;
 let waStatus = 'disconnected';
 let qrCodeDataUrl = null;
+let pairingCode = null;
 let connectedWaNumber = null;
 let lockReason = null;
+const jidQueues = new Map();
 
 const guard = new MobileLicenseGuard({
   adminUrl: ADMIN_URL,
@@ -46,7 +64,10 @@ async function syncSubmissionToSheet(submission) {
   const { credentials, spreadsheetId, sheetName, columnMapping } = store.state.sheets;
   if (!credentials || !spreadsheetId) return;
   try {
-    const rowValues = (columnMapping || []).map((field) => {
+    const keys = columnMapping && columnMapping.length > 0
+      ? columnMapping
+      : ['auto:timestamp', 'auto:wa_number', ...Object.keys(submission.collected || {})];
+    const rowValues = keys.map((field) => {
       if (field === 'auto:timestamp') return submission.completedAt;
       if (field === 'auto:wa_number') return submission.phoneNumber;
       return submission.collected[field] ?? '';
@@ -59,16 +80,26 @@ async function syncSubmissionToSheet(submission) {
   }
 }
 
-async function startWhatsApp() {
+async function startWhatsApp({ pairingPhone = null } = {}) {
   const check = guard.verifyOffline();
   if (!check.valid) {
     lockReason = check.reason;
     return { ok: false, error: check.reason };
   }
   lockReason = null;
-  if (waStatus === 'connected' || waStatus === 'connecting') return { ok: true, waStatus };
+  if (waStatus === 'connected' || waStatus === 'connecting') {
+    if (pairingPhone && sock && !sock.authState?.creds?.registered) {
+      const clean = String(pairingPhone).replace(/\D/g, '');
+      pairingCode = await sock.requestPairingCode(clean);
+      return { ok: true, waStatus, pairingCode };
+    }
+    return { ok: true, waStatus, pairingCode };
+  }
 
   waStatus = 'connecting';
+  pairingCode = null;
+  qrCodeDataUrl = null;
+
   const QRCode = require('qrcode');
   const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 
@@ -76,10 +107,10 @@ async function startWhatsApp() {
   fs.mkdirSync(authDir, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
-  // Ultra-lightweight Baileys configuration for mobile RAM (~30-40 MB)
   sock = makeWASocket({
     auth: state,
     printQRInTerminal: false,
+    browser: ['WABot Pro', 'Chrome', '1.0.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
     shouldSyncHistoryMessage: () => false
@@ -87,9 +118,22 @@ async function startWhatsApp() {
 
   sock.ev.on('creds.update', saveCreds);
 
+  if (pairingPhone && !state.creds.registered) {
+    setTimeout(async () => {
+      try {
+        if (sock && !state.creds.registered) {
+          const clean = String(pairingPhone).replace(/\D/g, '');
+          pairingCode = await sock.requestPairingCode(clean);
+        }
+      } catch (err) {
+        store.logError('pairing', err.message);
+      }
+    }, 2000);
+  }
+
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
-    if (qr) {
+    if (qr && !pairingPhone) {
       waStatus = 'qr';
       qrCodeDataUrl = await QRCode.toDataURL(qr);
     }
@@ -97,6 +141,7 @@ async function startWhatsApp() {
       const code = lastDisconnect?.error?.output?.statusCode;
       waStatus = 'disconnected';
       qrCodeDataUrl = null;
+      pairingCode = null;
       if (code !== DisconnectReason.loggedOut && guard.verifyOffline().valid) {
         setTimeout(() => startWhatsApp(), 3000);
       }
@@ -111,29 +156,39 @@ async function startWhatsApp() {
       }
       waStatus = 'connected';
       qrCodeDataUrl = null;
+      pairingCode = null;
     }
   });
 
   sock.ev.on('messages.upsert', async (m) => {
-    const msg = m.messages?.[0];
-    if (!msg || !msg.message || msg.key.fromMe) return;
-    if (!guard.verifyOffline(connectedWaNumber).valid) return;
+    const messages = m.messages || [];
+    for (const msg of messages) {
+      if (!msg || !msg.message || msg.key.fromMe) continue;
+      if (!guard.verifyOffline(connectedWaNumber).valid) continue;
 
-    const jid = msg.key.remoteJid || '';
-    if (jid.endsWith('@g.us') || jid === 'status@broadcast') return;
+      const jid = msg.key.remoteJid || '';
+      if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
 
-    const text =
-      msg.message.conversation ||
-      msg.message.extendedTextMessage?.text ||
-      '';
-    if (!text) return;
+      const text =
+        msg.message.conversation ||
+        msg.message.extendedTextMessage?.text ||
+        msg.message.buttonsResponseMessage?.selectedDisplayText ||
+        msg.message.listResponseMessage?.title ||
+        '';
+      if (!text) continue;
 
-    const phone = jid.replace('@s.whatsapp.net', '');
-    const result = await processMobileMessage(store, phone, text, syncSubmissionToSheet);
-
-    for (const reply of result.replies) {
-      await new Promise((r) => setTimeout(r, Number(store.state.settings.replyDelayMs || 800)));
-      await sock.sendMessage(jid, { text: reply });
+      const phone = jid.replace('@s.whatsapp.net', '').replace('@lid', '');
+      const prev = jidQueues.get(jid) || Promise.resolve();
+      const next = prev
+        .then(async () => {
+          const result = await processMobileMessage(store, phone, text, syncSubmissionToSheet);
+          for (const reply of result.replies || []) {
+            await new Promise((r) => setTimeout(r, Number(store.state.settings.replyDelayMs || 800)));
+            if (sock) await sock.sendMessage(jid, { text: reply });
+          }
+        })
+        .catch((err) => store.logError('message', err.message));
+      jidQueues.set(jid, next);
     }
   });
 
@@ -147,6 +202,7 @@ async function stopWhatsApp() {
   }
   waStatus = 'disconnected';
   qrCodeDataUrl = null;
+  pairingCode = null;
 }
 
 function readJsonBody(req) {
@@ -164,7 +220,6 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
-// Lightweight local HTTP bridge (zero Express overhead)
 const server = http.createServer(async (req, res) => {
   const url = req.url.split('?')[0];
   const body = req.method === 'POST' || req.method === 'PUT' ? await readJsonBody(req) : {};
@@ -174,10 +229,12 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, {
       waStatus,
       qrCodeDataUrl,
+      pairingCode,
       connectedWaNumber,
       licenseValid: lic.valid,
       lockReason: lic.valid ? null : (lockReason || lic.reason),
       customer: store.state.license.customer,
+      adminUrl: store.state.settings?.adminUrl || ADMIN_URL,
       submissionsCount: store.state.submissions.length,
       activeSessions: Object.keys(store.state.sessions).length
     });
@@ -185,6 +242,10 @@ const server = http.createServer(async (req, res) => {
 
   if (url === '/activate' && req.method === 'POST') {
     try {
+      if (body.adminUrl) {
+        guard.setAdminUrl(body.adminUrl);
+        store.state.settings = { ...store.state.settings, adminUrl: guard.adminUrl };
+      }
       const data = await guard.register(body);
       store.state.license = { token: data.token, publicKey: data.publicKey, customer: data.customer };
       store.save();
@@ -199,8 +260,18 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, await startWhatsApp());
   }
 
+  if (url === '/whatsapp/pairing-code' && req.method === 'POST') {
+    return sendJson(res, 200, await startWhatsApp({ pairingPhone: body.phoneNumber }));
+  }
+
   if (url === '/whatsapp/stop' && req.method === 'POST') {
     await stopWhatsApp();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (url === '/whatsapp/logout' && req.method === 'POST') {
+    await stopWhatsApp();
+    fs.rmSync(path.join(DATA_DIR, 'auth_baileys'), { recursive: true, force: true });
     return sendJson(res, 200, { ok: true });
   }
 
@@ -212,6 +283,18 @@ const server = http.createServer(async (req, res) => {
     store.state.flow = { ...store.state.flow, ...body };
     store.save();
     return sendJson(res, 200, store.state.flow);
+  }
+
+  if (url === '/test' && req.method === 'POST') {
+    const phone = body.phoneNumber || 'test-user';
+    const result = await processMobileMessage(store, phone, body.text || '', syncSubmissionToSheet);
+    return sendJson(res, 200, result);
+  }
+
+  if (url === '/test/reset' && req.method === 'POST') {
+    store.state.sessions = {};
+    store.save();
+    return sendJson(res, 200, { ok: true });
   }
 
   if (url === '/sheets' && req.method === 'PUT') {

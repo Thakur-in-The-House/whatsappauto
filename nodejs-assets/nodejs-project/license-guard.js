@@ -13,6 +13,15 @@ class MobileLicenseGuard {
     this.timer = null;
   }
 
+  setAdminUrl(adminUrl) {
+    if (adminUrl) {
+      this.adminUrl = String(adminUrl).trim().replace(/^['"`]+|['"`]+$/g, '').replace(/\/+$/, '');
+      if (this.adminUrl && !/^https?:\/\//i.test(this.adminUrl)) {
+        this.adminUrl = `https://${this.adminUrl}`;
+      }
+    }
+  }
+
   setCredentials(token, publicKeyPem) {
     this.token = token;
     if (publicKeyPem) this.publicKeyPem = publicKeyPem;
@@ -66,7 +75,13 @@ class MobileLicenseGuard {
         engineVersion: this.engineVersion
       })
     });
-    const data = await res.json();
+    const raw = await res.text();
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new Error(`Server returned non-JSON (${res.status}). Check your Super Admin URL.`);
+    }
     if (!res.ok) throw new Error(data.error || 'Activation failed');
     this.setCredentials(data.token, data.publicKey);
     return data;

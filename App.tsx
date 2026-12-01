@@ -378,6 +378,9 @@ export default function App() {
         {tab === 'questions' && (
           <View style={styles.card}>
             <Text style={styles.title}>Bot Flow ({flow.steps?.length || 0} steps)</Text>
+            <Text style={styles.subtitle}>
+              Tip: Use {'{{name}}'} in later questions to greet by name. At the end, the bot automatically shows all details for the customer to reply OK or fix any field.
+            </Text>
             {(flow.steps || []).map((s, idx) => (
               <View key={s.id} style={styles.stepBox}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>

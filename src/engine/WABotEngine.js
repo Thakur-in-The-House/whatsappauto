@@ -174,6 +174,39 @@ class WABotEngine {
   }
 
   // ─── Flow Engine (conversation state machine) ───
+  buildVerificationMessage(flow, collected) {
+    const nameKey = Object.keys(collected).find(k => k.toLowerCase() === 'name');
+    const greeting = nameKey && collected[nameKey] ? `Hey ${collected[nameKey]}, ` : 'Hey, ';
+    const lines = flow.steps
+      .filter(s => s.saveAs)
+      .map((s, idx) => `${idx + 1}. *${s.saveAs}*: ${collected[s.saveAs] || '-'}`);
+
+    return (
+      `${greeting}please verify your details:\n\n` +
+      `${lines.join('\n')}\n\n` +
+      `Reply *OK* if all details are correct.\n` +
+      `If something is wrong, reply with the *number* or *field name* (e.g. *1* or *${flow.steps[0]?.saveAs || 'name'}*) to update it.`
+    );
+  }
+
+  completeSession(phoneNumber, session, flow) {
+    const submission = {
+      id: `sub_${Date.now()}`,
+      phoneNumber,
+      collected: { ...session.collected },
+      completedAt: new Date().toISOString(),
+      sheetSynced: false
+    };
+    this.state.submissions.unshift(submission);
+    if (this.state.submissions.length > 500) this.state.submissions.length = 500;
+
+    delete this.state.sessions[phoneNumber];
+    this.syncToSheets(submission);
+
+    const thankYou = flow.completionMessage || 'Thank you {{name}}! Your details have been saved. ✅';
+    return { replies: [this.interpolate(thankYou, submission.collected)], submission };
+  }
+
   processMessage(phoneNumber, text) {
     const flow = this.state.flow;
     if (!flow.steps || flow.steps.length === 0) {
@@ -185,14 +218,77 @@ class WABotEngine {
     if (!session) {
       session = { stepIndex: 0, collected: {}, startedAt: new Date().toISOString() };
       this.state.sessions[phoneNumber] = session;
-      // Send first question
       const firstStep = flow.steps[0];
       return { replies: [this.interpolate(firstStep.text, session.collected)] };
     }
 
+    // Handle verification / correction state
+    if (session.awaitingConfirmation) {
+      const clean = text.trim().toLowerCase();
+      if (/^(ok|okay|yes|y|confirm|confirmed|correct|done|all ok|haan|ha|thik|sahi)$/.test(clean)) {
+        return this.completeSession(phoneNumber, session, flow);
+      }
+
+      const editableSteps = flow.steps.filter(s => s.saveAs);
+      let targetIdx = -1;
+
+      const numMatch = clean.match(/\b(\d+)\b/);
+      if (numMatch) {
+        const n = parseInt(numMatch[1], 10) - 1;
+        if (n >= 0 && n < editableSteps.length) {
+          targetIdx = flow.steps.indexOf(editableSteps[n]);
+        }
+      }
+
+      if (targetIdx === -1) {
+        const matchedStep = editableSteps.find(s => clean.includes(s.saveAs.toLowerCase()));
+        if (matchedStep) {
+          targetIdx = flow.steps.indexOf(matchedStep);
+        }
+      }
+
+      if (targetIdx !== -1) {
+        session.awaitingConfirmation = false;
+        session.editingStepIndex = targetIdx;
+        const step = flow.steps[targetIdx];
+        return {
+          replies: [
+            `Okay, let's update *${step.saveAs}*.\n\n${this.interpolate(step.text, session.collected)}`
+          ]
+        };
+      }
+
+      return {
+        replies: [
+          `Please reply *OK* if everything is correct, or reply with the *number* / *field name* that is wrong (for example: *1* or *${editableSteps[0]?.saveAs || 'name'}*).`
+        ]
+      };
+    }
+
+    // Handle editing a single wrong field
+    if (typeof session.editingStepIndex === 'number') {
+      const editStep = flow.steps[session.editingStepIndex];
+      if (!editStep) {
+        session.editingStepIndex = null;
+        session.awaitingConfirmation = true;
+        return { replies: [this.buildVerificationMessage(flow, session.collected)] };
+      }
+
+      const validation = this.validate(text, editStep.validation);
+      if (!validation.valid) {
+        return { replies: [validation.error || `Invalid input. ${editStep.text}`] };
+      }
+
+      if (editStep.saveAs) {
+        session.collected[editStep.saveAs] = text.trim();
+      }
+      session.editingStepIndex = null;
+      session.awaitingConfirmation = true;
+      return { replies: [this.buildVerificationMessage(flow, session.collected)] };
+    }
+
     const currentStep = flow.steps[session.stepIndex];
     if (!currentStep) {
-      // Flow already completed — reset
       delete this.state.sessions[phoneNumber];
       session = { stepIndex: 0, collected: {}, startedAt: new Date().toISOString() };
       this.state.sessions[phoneNumber] = session;
@@ -214,24 +310,11 @@ class WABotEngine {
     session.stepIndex++;
 
     if (session.stepIndex >= flow.steps.length) {
-      // Flow complete — create submission
-      const submission = {
-        id: `sub_${Date.now()}`,
-        phoneNumber,
-        collected: { ...session.collected },
-        completedAt: new Date().toISOString(),
-        sheetSynced: false
-      };
-      this.state.submissions.unshift(submission);
-      if (this.state.submissions.length > 500) this.state.submissions.length = 500;
-
-      delete this.state.sessions[phoneNumber];
-
-      // Try to sync to Google Sheets
-      this.syncToSheets(submission);
-
-      const thankYou = flow.completionMessage || 'Thank you! Your information has been recorded. ✅';
-      return { replies: [this.interpolate(thankYou, submission.collected)], submission };
+      if (flow.confirmBeforeSave !== false) {
+        session.awaitingConfirmation = true;
+        return { replies: [this.buildVerificationMessage(flow, session.collected)] };
+      }
+      return this.completeSession(phoneNumber, session, flow);
     }
 
     // Send next question
@@ -260,7 +343,11 @@ class WABotEngine {
   }
 
   interpolate(template, vars) {
-    return template.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key] || `{{${key}}}`);
+    return template.replace(/\{\{(\w+)\}\}/g, (_, key) => {
+      if (vars[key] !== undefined && vars[key] !== '') return vars[key];
+      const match = Object.keys(vars).find(k => k.toLowerCase() === key.toLowerCase());
+      return match && vars[match] ? vars[match] : '';
+    });
   }
 
   // ─── Google Sheets sync (zero-dependency, fetch-based) ───

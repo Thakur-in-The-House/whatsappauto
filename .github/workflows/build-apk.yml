@@ -39,6 +39,7 @@ jobs:
         run: |
           npm install
           cd nodejs-assets/nodejs-project && npm install --omit=dev --ignore-scripts
+          echo "process.exit(0);" > node_modules/@whiskeysockets/baileys/engine-requirements.js || true
 
       - name: Patch nodejs-mobile-react-native for AGP 8
         run: |

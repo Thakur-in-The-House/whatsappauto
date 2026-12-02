@@ -122,18 +122,39 @@ export default function App() {
     setAdminUrl(targetUrl);
 
     try {
-      const res = await fetch(`${ENGINE_URL}/activate`, {
+      const regRes = await fetch(`${targetUrl}/api/device/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerId: customerId.trim(),
+          licenseKey: licenseKey.trim(),
+          whatsappNumber: whatsappNumber.trim(),
+          deviceId: status.deviceId || 'android-device-001',
+          appVersion: '2.0.0',
+          engineVersion: '2.0.0'
+        })
+      });
+      const raw = await regRes.text();
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new Error(`Server returned non-JSON (${regRes.status}). Check your Super Admin URL.`);
+      }
+      if (!regRes.ok) throw new Error(data.error || 'Activation failed');
+
+      const saveRes = await fetch(`${ENGINE_URL}/activate-token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           adminUrl: targetUrl,
-          customerId: customerId.trim(),
-          licenseKey: licenseKey.trim(),
-          whatsappNumber: whatsappNumber.trim()
+          token: data.token,
+          publicKey: data.publicKey,
+          customer: data.customer
         })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Activation failed');
+      if (!saveRes.ok) throw new Error('Failed to save license to local engine');
+
       await refreshStatus();
       Alert.alert('✅ Activated!', `Welcome, ${data.customer?.businessName || 'Customer'}!`);
     } catch (err) {

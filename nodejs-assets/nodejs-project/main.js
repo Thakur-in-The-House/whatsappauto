@@ -1,5 +1,7 @@
 try {
-  require('node:dns').setDefaultResultOrder('ipv4first');
+  const dns = require('node:dns');
+  dns.setDefaultResultOrder('ipv4first');
+  dns.setServers(['8.8.8.8', '1.1.1.1']);
 } catch {}
 const http = require('node:http');
 const path = require('node:path');
@@ -251,10 +253,23 @@ const server = http.createServer(async (req, res) => {
       licenseValid: lic.valid,
       lockReason: lic.valid ? null : (lockReason || lic.reason),
       customer: store.state.license.customer,
+      deviceId: DEVICE_ID,
       adminUrl: exposedAdminUrl,
       submissionsCount: store.state.submissions.length,
       activeSessions: Object.keys(store.state.sessions).length
     });
+  }
+
+  if (url === '/activate-token' && req.method === 'POST') {
+    if (body.adminUrl) {
+      guard.setAdminUrl(body.adminUrl);
+      store.state.settings = { ...store.state.settings, adminUrl: guard.adminUrl };
+    }
+    guard.setCredentials(body.token, body.publicKey);
+    store.state.license = { token: body.token, publicKey: body.publicKey, customer: body.customer };
+    store.save();
+    lockReason = null;
+    return sendJson(res, 200, { ok: true, customer: body.customer });
   }
 
   if (url === '/activate' && req.method === 'POST') {

@@ -1,3 +1,6 @@
+try {
+  require('node:dns').setDefaultResultOrder('ipv4first');
+} catch {}
 const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -31,7 +34,7 @@ if (!store.state.deviceId) {
   store.save();
 }
 
-const ADMIN_URL = process.env.SUPER_ADMIN_URL || store.state.settings?.adminUrl || 'https://admin.yourdomain.com';
+const ADMIN_URL = process.env.SUPER_ADMIN_URL || store.state.settings?.adminUrl || '';
 const DEVICE_ID = process.env.MOBILE_DEVICE_ID || store.state.deviceId;
 
 let sock = null;
@@ -40,6 +43,7 @@ let qrCodeDataUrl = null;
 let pairingCode = null;
 let connectedWaNumber = null;
 let lockReason = null;
+let lastWaError = null;
 const jidQueues = new Map();
 
 const guard = new MobileLicenseGuard({
@@ -106,6 +110,7 @@ async function startWhatsApp({ pairingPhone = null } = {}) {
   waStatus = 'connecting';
   pairingCode = null;
   qrCodeDataUrl = null;
+  lastWaError = null;
 
   const QRCode = require('qrcode');
   const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
@@ -133,6 +138,7 @@ async function startWhatsApp({ pairingPhone = null } = {}) {
           pairingCode = await sock.requestPairingCode(clean);
         }
       } catch (err) {
+        lastWaError = err.message;
         store.logError('pairing', err.message);
       }
     }, 2000);
@@ -233,15 +239,19 @@ const server = http.createServer(async (req, res) => {
 
   if (url === '/status') {
     const lic = guard.verifyOffline();
+    const savedUrl = store.state.settings?.adminUrl;
+    const exposedAdminUrl =
+      savedUrl && savedUrl !== 'https://admin.yourdomain.com' ? savedUrl : '';
     return sendJson(res, 200, {
       waStatus,
       qrCodeDataUrl,
       pairingCode,
       connectedWaNumber,
+      lastWaError,
       licenseValid: lic.valid,
       lockReason: lic.valid ? null : (lockReason || lic.reason),
       customer: store.state.license.customer,
-      adminUrl: store.state.settings?.adminUrl || ADMIN_URL,
+      adminUrl: exposedAdminUrl,
       submissionsCount: store.state.submissions.length,
       activeSessions: Object.keys(store.state.sessions).length
     });

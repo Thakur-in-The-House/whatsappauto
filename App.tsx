@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   SafeAreaView,
   ScrollView,
@@ -18,11 +18,11 @@ import nodejs from 'nodejs-mobile-react-native';
 
 const { WABotService } = NativeModules;
 const ENGINE_URL = 'http://127.0.0.1:4567';
-const DEFAULT_ADMIN_URL = 'https://admin.yourdomain.com';
 
 export default function App() {
   const [tab, setTab] = useState('home');
   const [engineReady, setEngineReady] = useState(false);
+  const adminUrlInitialized = useRef(false);
   const [status, setStatus] = useState({
     licenseValid: false,
     waStatus: 'disconnected',
@@ -31,7 +31,7 @@ export default function App() {
   });
 
   // Activation
-  const [adminUrl, setAdminUrl] = useState(DEFAULT_ADMIN_URL);
+  const [adminUrl, setAdminUrl] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [licenseKey, setLicenseKey] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
@@ -84,8 +84,11 @@ export default function App() {
       setEngineReady(true);
       setBootError('');
       setStatus(data);
-      if (data.adminUrl && adminUrl === DEFAULT_ADMIN_URL) {
-        setAdminUrl(data.adminUrl);
+      if (!adminUrlInitialized.current) {
+        adminUrlInitialized.current = true;
+        if (data.adminUrl) {
+          setAdminUrl(data.adminUrl);
+        }
       }
     } catch (err) {
       setBootError(err?.message || 'Waiting for local engine...');
@@ -109,7 +112,11 @@ export default function App() {
   async function handleActivate() {
     setErrorMsg('');
     let targetUrl = adminUrl.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/\/+$/, '');
-    if (targetUrl && !/^https?:\/\//i.test(targetUrl)) {
+    if (!targetUrl) {
+      setErrorMsg('Please enter your Super Admin URL (e.g. https://xxxx.trycloudflare.com)');
+      return;
+    }
+    if (!/^https?:\/\//i.test(targetUrl)) {
       targetUrl = `https://${targetUrl}`;
     }
     setAdminUrl(targetUrl);
@@ -135,8 +142,14 @@ export default function App() {
   }
 
   async function connectWithQR() {
-    await fetch(`${ENGINE_URL}/whatsapp/start`, { method: 'POST' });
-    refreshStatus();
+    try {
+      const res = await fetch(`${ENGINE_URL}/whatsapp/start`, { method: 'POST' });
+      const data = await res.json();
+      if (!data.ok) Alert.alert('WhatsApp Error', data.error || 'Failed to start QR');
+      refreshStatus();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
   }
 
   async function connectWithPairingCode() {
@@ -145,12 +158,18 @@ export default function App() {
       Alert.alert('Enter Phone Number', 'Include country code, e.g. 919876543210');
       return;
     }
-    await fetch(`${ENGINE_URL}/whatsapp/pairing-code`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phoneNumber: clean })
-    });
-    refreshStatus();
+    try {
+      const res = await fetch(`${ENGINE_URL}/whatsapp/pairing-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phoneNumber: clean })
+      });
+      const data = await res.json();
+      if (!data.ok) Alert.alert('WhatsApp Error', data.error || 'Failed to request pairing code');
+      refreshStatus();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
   }
 
   async function addQuestion() {
@@ -326,6 +345,10 @@ export default function App() {
 
             {status.connectedWaNumber ? (
               <Text style={styles.subtitle}>Connected: +{status.connectedWaNumber}</Text>
+            ) : null}
+
+            {status.lastWaError ? (
+              <Text style={styles.error}>WhatsApp Error: {status.lastWaError}</Text>
             ) : null}
 
             {status.pairingCode ? (

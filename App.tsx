@@ -54,8 +54,16 @@ export default function App() {
   const [submissions, setSubmissions] = useState([]);
   const [sheetId, setSheetId] = useState('');
   const [saJson, setSaJson] = useState('');
+  const [bootError, setBootError] = useState('');
 
   useEffect(() => {
+    const sub = nodejs.channel.addListener('message', (msg) => {
+      try {
+        const parsed = typeof msg === 'string' ? JSON.parse(msg) : msg;
+        if (parsed?.type === 'error') setBootError(parsed.error);
+        if (parsed?.type === 'ready') refreshStatus();
+      } catch {}
+    });
     nodejs.start('main.js');
     if (Platform.OS === 'android') {
       WABotService?.startAlwaysOnService();
@@ -63,7 +71,10 @@ export default function App() {
 
     refreshStatus();
     const timer = setInterval(refreshStatus, 2500);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      sub?.remove?.();
+    };
   }, []);
 
   async function refreshStatus() {
@@ -71,12 +82,13 @@ export default function App() {
       const res = await fetch(`${ENGINE_URL}/status`);
       const data = await res.json();
       setEngineReady(true);
+      setBootError('');
       setStatus(data);
       if (data.adminUrl && adminUrl === DEFAULT_ADMIN_URL) {
         setAdminUrl(data.adminUrl);
       }
-    } catch {
-      // Engine still booting
+    } catch (err) {
+      setBootError(err?.message || 'Waiting for local engine...');
     }
   }
 
@@ -209,6 +221,7 @@ export default function App() {
         <View style={styles.loadingBox}>
           <ActivityIndicator size="large" color="#128C7E" />
           <Text style={styles.loadingText}>Starting WABot Node.js Engine...</Text>
+          {bootError ? <Text style={[styles.subtitle, { marginTop: 10, textAlign: 'center', paddingHorizontal: 24 }]}>{bootError}</Text> : null}
         </View>
       </SafeAreaView>
     );

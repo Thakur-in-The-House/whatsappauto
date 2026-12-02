@@ -7,14 +7,21 @@ const { appendRowLite } = require('./sheets-lite');
 const { MobileLicenseGuard } = require('./license-guard');
 
 let defaultDataDir = path.join(__dirname, 'data');
+let rnBridge = null;
 try {
-  const rnBridge = require('rn-bridge');
+  rnBridge = require('rn-bridge');
   if (rnBridge && rnBridge.app && typeof rnBridge.app.datadir === 'function') {
     defaultDataDir = path.join(rnBridge.app.datadir(), 'wabot-data');
   }
 } catch {
   // Running outside nodejs-mobile (e.g. local Node test)
 }
+
+process.on('uncaughtException', (err) => {
+  try {
+    rnBridge?.channel?.send(JSON.stringify({ type: 'error', error: err.message }));
+  } catch {}
+});
 
 const DATA_DIR = process.env.WABOT_DATA_DIR || defaultDataDir;
 const store = new MobileStore(DATA_DIR);
@@ -314,6 +321,9 @@ if (require.main === module) {
   const PORT = Number(process.env.MOBILE_ENGINE_PORT || 4567);
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`WABot Mobile Engine running on http://127.0.0.1:${PORT}`);
+    try {
+      rnBridge?.channel?.send(JSON.stringify({ type: 'ready', port: PORT }));
+    } catch {}
     guard.startHeartbeat(() => ({
       whatsappStatus: waStatus,
       leadsToday: store.state.submissions.length,

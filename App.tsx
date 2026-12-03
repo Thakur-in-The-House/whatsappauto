@@ -39,6 +39,11 @@ interface FlowStep {
   text: string;
   saveAs?: string;
   validation?: string;
+  mediaType?: string;
+  mediaUrl?: string;
+  latitude?: string;
+  longitude?: string;
+  locationName?: string;
 }
 
 interface ChatBubble {
@@ -50,6 +55,7 @@ interface Submission {
   id: string | number;
   phoneNumber: string;
   sheetSynced?: boolean;
+  sheetError?: string | null;
   collected?: Record<string, string>;
 }
 
@@ -77,9 +83,15 @@ export default function App() {
 
   // Questions
   const [flow, setFlow] = useState<{ steps: FlowStep[] }>({ steps: [] });
+  const [newStepType, setNewStepType] = useState<'question' | 'message'>('question');
   const [newQuestionText, setNewQuestionText] = useState('');
   const [newFieldName, setNewFieldName] = useState('');
   const [newValidation, setNewValidation] = useState('text');
+  const [newMediaType, setNewMediaType] = useState<'none' | 'image' | 'video' | 'pdf' | 'location'>('none');
+  const [newMediaUrl, setNewMediaUrl] = useState('');
+  const [newLat, setNewLat] = useState('');
+  const [newLng, setNewLng] = useState('');
+  const [newLocName, setNewLocName] = useState('');
 
   // Test Chat
   const [testMsg, setTestMsg] = useState('');
@@ -88,7 +100,9 @@ export default function App() {
   // Leads & Sheets
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [sheetId, setSheetId] = useState('');
+  const [sheetName, setSheetName] = useState('Sheet1');
   const [saJson, setSaJson] = useState('');
+  const [sheetInfo, setSheetInfo] = useState<{ hasCredentials?: boolean; clientEmail?: string; lastSheetError?: string | null }>({});
   const [bootError, setBootError] = useState('');
 
   useEffect(() => {
@@ -141,6 +155,20 @@ export default function App() {
     try {
       const res = await fetch(`${ENGINE_URL}/submissions`);
       setSubmissions(await res.json());
+    } catch {}
+  }
+
+  async function loadSheets() {
+    try {
+      const res = await fetch(`${ENGINE_URL}/sheets`);
+      const data = await res.json();
+      if (data.spreadsheetId) setSheetId(data.spreadsheetId);
+      if (data.sheetName) setSheetName(data.sheetName);
+      setSheetInfo({
+        hasCredentials: data.hasCredentials,
+        clientEmail: data.clientEmail,
+        lastSheetError: data.lastSheetError
+      });
     } catch {}
   }
 
@@ -234,18 +262,36 @@ export default function App() {
   }
 
   async function addQuestion() {
-    if (!newQuestionText.trim()) return;
-    const step = {
+    if (!newQuestionText.trim() && newMediaType === 'none') return;
+    const step: FlowStep = {
       id: `q_${Date.now()}`,
-      type: 'question',
+      type: newStepType,
       text: newQuestionText.trim(),
-      saveAs: newFieldName.trim() || `field_${(flow.steps?.length || 0) + 1}`,
-      validation: newValidation
+      ...(newStepType === 'question'
+        ? {
+            saveAs: newFieldName.trim() || `field_${(flow.steps?.length || 0) + 1}`,
+            validation: newValidation
+          }
+        : {}),
+      ...(newMediaType !== 'none'
+        ? {
+            mediaType: newMediaType,
+            mediaUrl: newMediaUrl.trim(),
+            latitude: newLat.trim(),
+            longitude: newLng.trim(),
+            locationName: newLocName.trim()
+          }
+        : {})
     };
     const updated = { ...flow, steps: [...(flow.steps || []), step] };
     setFlow(updated);
     setNewQuestionText('');
     setNewFieldName('');
+    setNewMediaType('none');
+    setNewMediaUrl('');
+    setNewLat('');
+    setNewLng('');
+    setNewLocName('');
     await fetch(`${ENGINE_URL}/flow`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -276,22 +322,70 @@ export default function App() {
     setTestReplies((prev) => [
       ...prev,
       { from: 'user', text: msg },
-      ...(result.replies || []).map((r: string) => ({ from: 'bot' as const, text: r }))
+      ...(result.replies || []).map((r: any) => {
+        if (typeof r === 'string') return { from: 'bot' as const, text: r };
+        const tag = r.mediaType ? `[${String(r.mediaType).toUpperCase()}] ` : '';
+        return { from: 'bot' as const, text: `${tag}${r.text || r.locationName || r.mediaUrl || ''}` };
+      })
     ]);
   }
 
   async function saveSheets() {
     setErrorMsg('');
     try {
-      const credentials = JSON.parse(saJson);
-      await fetch(`${ENGINE_URL}/sheets`, {
+      const payload: Record<string, any> = {
+        spreadsheetId: sheetId.trim(),
+        sheetName: sheetName.trim() || 'Sheet1'
+      };
+      if (saJson.trim()) {
+        payload.credentials = JSON.parse(saJson);
+      } else if (!sheetInfo.hasCredentials) {
+        setErrorMsg('Please paste your Service Account JSON.');
+        return;
+      }
+      const res = await fetch(`${ENGINE_URL}/sheets`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ spreadsheetId: sheetId.trim(), credentials })
+        body: JSON.stringify(payload)
       });
+      const data = await res.json();
+      if (data.spreadsheetId) setSheetId(data.spreadsheetId);
+      setSaJson('');
+      await loadSheets();
       Alert.alert('✅ Saved', 'Google Sheets config saved!');
     } catch (err: any) {
       setErrorMsg(`Invalid JSON: ${err?.message || 'Invalid JSON'}`);
+    }
+  }
+
+  async function testSheetsConnection() {
+    setErrorMsg('');
+    try {
+      const res = await fetch(`${ENGINE_URL}/sheets/test`, { method: 'POST' });
+      const data = await res.json();
+      await loadSheets();
+      if (!data.ok) {
+        setErrorMsg(data.error || 'Sheets test failed');
+      } else {
+        Alert.alert('✅ Connected!', 'Test row added to your Google Sheet!');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Sheets test failed');
+    }
+  }
+
+  async function syncPendingNow() {
+    try {
+      const res = await fetch(`${ENGINE_URL}/sheets/sync`, { method: 'POST' });
+      const data = await res.json();
+      await loadSubmissions();
+      await loadSheets();
+      Alert.alert(
+        'Google Sheets Sync',
+        `Synced ${data.synced} of ${data.totalPending} pending leads.${data.lastSheetError ? `\n\nError: ${data.lastSheetError}` : ''}`
+      );
+    } catch (err: any) {
+      Alert.alert('Sync Error', err?.message || 'Sync failed');
     }
   }
 
@@ -376,6 +470,7 @@ export default function App() {
               setTab(key);
               if (key === 'questions') loadFlow();
               if (key === 'data') loadSubmissions();
+              if (key === 'sheets') loadSheets();
             }}
           >
             <Text style={styles.navText}>{label}</Text>
@@ -479,7 +574,9 @@ export default function App() {
               <View key={s.id} style={styles.stepBox}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                   <Text style={styles.stepType}>
-                    #{idx + 1} • {s.type?.toUpperCase()} {(s.validation || 'any').toUpperCase()} → {s.saveAs || 'msg'}
+                    #{idx + 1} • {s.type?.toUpperCase()} {(s.validation || 'any').toUpperCase()}
+                    {s.saveAs ? ` → ${s.saveAs}` : ''}
+                    {s.mediaType && s.mediaType !== 'none' ? ` • [${s.mediaType.toUpperCase()}]` : ''}
                   </Text>
                   <TouchableOpacity onPress={() => removeQuestion(s.id)}>
                     <Text style={{ color: '#f87171', fontWeight: '700' }}>✕</Text>
@@ -489,33 +586,103 @@ export default function App() {
               </View>
             ))}
             <View style={styles.divider} />
+            <Text style={styles.subtitle}>Step Type:</Text>
+            <View style={styles.validationRow}>
+              {(['question', 'message'] as const).map((t) => (
+                <TouchableOpacity
+                  key={t}
+                  style={[styles.validChip, newStepType === t && styles.validChipActive]}
+                  onPress={() => setNewStepType(t)}
+                >
+                  <Text style={[styles.validChipText, newStepType === t && { color: '#fff' }]}>
+                    {t === 'question' ? 'Ask & Save Reply' : 'Send Info / Media'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
             <TextInput
               style={styles.input}
-              placeholder="Question text (e.g. Hey {{name}}, your email?)"
+              placeholder={newStepType === 'question' ? 'Question text (e.g. Share your location)' : 'Message / Caption text'}
               placeholderTextColor="#94a3b8"
               value={newQuestionText}
               onChangeText={setNewQuestionText}
             />
-            <TextInput
-              style={styles.input}
-              placeholder="Save as field name (e.g. name, email)"
-              placeholderTextColor="#94a3b8"
-              value={newFieldName}
-              onChangeText={setNewFieldName}
-            />
+            {newStepType === 'question' && (
+              <>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Save as field name (e.g. name, location, document)"
+                  placeholderTextColor="#94a3b8"
+                  value={newFieldName}
+                  onChangeText={setNewFieldName}
+                />
+                <Text style={styles.subtitle}>Expected Customer Input:</Text>
+                <View style={styles.validationRow}>
+                  {['text', 'email', 'phone', 'number', 'location', 'file'].map((v) => (
+                    <TouchableOpacity
+                      key={v}
+                      style={[styles.validChip, newValidation === v && styles.validChipActive]}
+                      onPress={() => setNewValidation(v)}
+                    >
+                      <Text style={[styles.validChipText, newValidation === v && { color: '#fff' }]}>{v}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </>
+            )}
+            <Text style={styles.subtitle}>Attach Media / Saved Location to Send:</Text>
             <View style={styles.validationRow}>
-              {['text', 'email', 'phone', 'number'].map((v) => (
+              {(['none', 'image', 'video', 'pdf', 'location'] as const).map((m) => (
                 <TouchableOpacity
-                  key={v}
-                  style={[styles.validChip, newValidation === v && styles.validChipActive]}
-                  onPress={() => setNewValidation(v)}
+                  key={m}
+                  style={[styles.validChip, newMediaType === m && styles.validChipActive]}
+                  onPress={() => setNewMediaType(m)}
                 >
-                  <Text style={[styles.validChipText, newValidation === v && { color: '#fff' }]}>{v}</Text>
+                  <Text style={[styles.validChipText, newMediaType === m && { color: '#fff' }]}>{m}</Text>
                 </TouchableOpacity>
               ))}
             </View>
+            {(newMediaType === 'image' || newMediaType === 'video' || newMediaType === 'pdf') && (
+              <TextInput
+                style={styles.input}
+                placeholder={`Paste ${newMediaType.toUpperCase()} URL (https://...)`}
+                placeholderTextColor="#94a3b8"
+                autoCapitalize="none"
+                value={newMediaUrl}
+                onChangeText={setNewMediaUrl}
+              />
+            )}
+            {newMediaType === 'location' && (
+              <>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Location Name (e.g. Our Main Office)"
+                  placeholderTextColor="#94a3b8"
+                  value={newLocName}
+                  onChangeText={setNewLocName}
+                />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    placeholder="Latitude (e.g. 28.6139)"
+                    placeholderTextColor="#94a3b8"
+                    keyboardType="numeric"
+                    value={newLat}
+                    onChangeText={setNewLat}
+                  />
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    placeholder="Longitude (e.g. 77.2090)"
+                    placeholderTextColor="#94a3b8"
+                    keyboardType="numeric"
+                    value={newLng}
+                    onChangeText={setNewLng}
+                  />
+                </View>
+              </>
+            )}
             <TouchableOpacity style={styles.btnPrimary} onPress={addQuestion}>
-              <Text style={styles.btnText}>+ Add Question</Text>
+              <Text style={styles.btnText}>+ Add Step to Flow</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -558,6 +725,9 @@ export default function App() {
         {tab === 'data' && (
           <View style={styles.card}>
             <Text style={styles.title}>📊 Collected Leads ({submissions.length})</Text>
+            <TouchableOpacity style={styles.btnPrimary} onPress={syncPendingNow}>
+              <Text style={styles.btnText}>🔄 Sync Pending Leads to Google Sheets</Text>
+            </TouchableOpacity>
             {submissions.length === 0 && <Text style={styles.subtitle}>No leads yet.</Text>}
             {submissions.slice(0, 50).map((sub) => (
               <View key={sub.id} style={styles.stepBox}>
@@ -567,6 +737,9 @@ export default function App() {
                 <Text style={styles.stepText}>
                   {Object.entries(sub.collected || {}).map(([k, v]) => `${k}: ${v}`).join(' • ')}
                 </Text>
+                {!sub.sheetSynced && sub.sheetError ? (
+                  <Text style={[styles.error, { fontSize: 11, marginTop: 4 }]}>Sheet Error: {sub.sheetError}</Text>
+                ) : null}
               </View>
             ))}
           </View>
@@ -575,24 +748,50 @@ export default function App() {
         {tab === 'sheets' && (
           <View style={styles.card}>
             <Text style={styles.title}>📋 Google Sheets Sync</Text>
+            {sheetInfo.hasCredentials ? (
+              <Text style={[styles.subtitle, { color: '#22c55e' }]}>
+                ✅ Service Account Saved ({sheetInfo.clientEmail})
+              </Text>
+            ) : (
+              <Text style={styles.subtitle}>
+                Paste your Google Sheet URL/ID and Service Account JSON. Remember to share your Google Sheet with the Service Account email as Editor!
+              </Text>
+            )}
+            {sheetInfo.lastSheetError ? (
+              <Text style={styles.error}>Last Error: {sheetInfo.lastSheetError}</Text>
+            ) : null}
             {errorMsg ? <Text style={styles.error}>{errorMsg}</Text> : null}
             <TextInput
               style={styles.input}
-              placeholder="Spreadsheet ID"
+              placeholder="Google Sheet URL or Spreadsheet ID"
               placeholderTextColor="#94a3b8"
+              autoCapitalize="none"
               value={sheetId}
               onChangeText={setSheetId}
             />
             <TextInput
-              style={[styles.input, { height: 120, textAlignVertical: 'top' }]}
+              style={styles.input}
+              placeholder="Sheet Tab Name (default: Sheet1)"
+              placeholderTextColor="#94a3b8"
+              value={sheetName}
+              onChangeText={setSheetName}
+            />
+            <TextInput
+              style={[styles.input, { height: 110, textAlignVertical: 'top' }]}
               multiline
-              placeholder="Paste Service Account JSON..."
+              placeholder={sheetInfo.hasCredentials ? 'Leave blank to keep saved JSON, or paste new JSON...' : 'Paste Service Account JSON...'}
               placeholderTextColor="#94a3b8"
               value={saJson}
               onChangeText={setSaJson}
             />
             <TouchableOpacity style={styles.btnPrimary} onPress={saveSheets}>
               <Text style={styles.btnText}>💾 Save Sheets Config</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.btnSecondary} onPress={testSheetsConnection}>
+              <Text style={styles.btnSecText}>🧪 Test Sheet Connection</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.btnSecondary} onPress={syncPendingNow}>
+              <Text style={styles.btnSecText}>🔄 Sync Pending Leads Now</Text>
             </TouchableOpacity>
           </View>
         )}

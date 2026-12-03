@@ -1,8 +1,37 @@
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^\+?[0-9\s\-()]{7,18}$/;
+const COORDS_RE = /(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/;
 
 function validateStepInput(input, validation = 'any') {
-  const val = String(input ?? '').trim();
+  // Structured location payload from Baileys
+  if (input && typeof input === 'object' && input.type === 'location') {
+    const coords = `${input.latitude}, ${input.longitude}`;
+    if (validation === 'location' || validation === 'any' || validation === 'text') {
+      return { valid: true, value: coords };
+    }
+  }
+
+  // Structured media payload (image, video, pdf, document) from Baileys
+  if (input && typeof input === 'object' && input.type === 'media') {
+    const tag = String(input.mediaType || 'file').toUpperCase();
+    const label = `[${tag}: ${input.fileName}]`;
+    if (validation === 'file' || validation === 'any' || validation === 'text') {
+      return { valid: true, value: label };
+    }
+  }
+
+  const val = String((typeof input === 'object' ? input?.text : input) ?? '').trim();
+
+  if (validation === 'location') {
+    const m = val.match(COORDS_RE);
+    if (m) return { valid: true, value: `${m[1]}, ${m[2]}` };
+    return { valid: false, error: '📍 Please share your WhatsApp Location (tap 📎 → Location).' };
+  }
+
+  if (validation === 'file') {
+    return { valid: false, error: '📎 Please send an Image, Video, PDF, or File.' };
+  }
+
   if (!val && validation !== 'any') return { valid: false, error: 'Please enter a valid response.' };
   if (validation === 'text' && val.length < 2) return { valid: false, error: 'Please enter at least 2 characters.' };
   if (validation === 'email' && !EMAIL_RE.test(val)) return { valid: false, error: '❌ Please enter a valid email address.' };
@@ -25,6 +54,21 @@ function interpolate(text, vars) {
     const match = Object.keys(vars).find((vk) => vk.toLowerCase() === key.toLowerCase());
     return match && vars[match] ? String(vars[match]) : '';
   });
+}
+
+function buildStepReply(step, vars) {
+  const text = interpolate(step.text || '', vars);
+  if (step.mediaType && step.mediaType !== 'none') {
+    return {
+      text,
+      mediaType: step.mediaType,
+      mediaUrl: step.mediaUrl || '',
+      latitude: step.latitude || '',
+      longitude: step.longitude || '',
+      locationName: step.locationName || ''
+    };
+  }
+  return text;
 }
 
 function buildVerificationMessage(flow, collected) {
@@ -50,6 +94,7 @@ async function completeFlow(store, phoneNumber, session, onFlowComplete) {
     phoneNumber,
     collected: { ...session.collected },
     sheetSynced: false,
+    sheetError: null,
     completedAt: new Date().toISOString()
   };
   store.state.submissions.push(submission);
@@ -62,9 +107,10 @@ async function completeFlow(store, phoneNumber, session, onFlowComplete) {
   return submission;
 }
 
-async function processMobileMessage(store, phoneNumber, text, onFlowComplete) {
+async function processMobileMessage(store, phoneNumber, input, onFlowComplete) {
   const { flow, settings, sessions } = store.state;
-  const trimmed = String(text || '').trim();
+  const rawText = typeof input === 'object' ? (input?.text || '') : String(input || '');
+  const trimmed = rawText.trim();
   const lower = trimmed.toLowerCase();
   const steps = flow.steps || [];
 
@@ -134,7 +180,7 @@ async function processMobileMessage(store, phoneNumber, text, onFlowComplete) {
       store.save();
       return { replies: [buildVerificationMessage(flow, session.collected)], completed: false };
     }
-    const check = validateStepInput(trimmed, editStep.validation);
+    const check = validateStepInput(input, editStep.validation);
     if (!check.valid) {
       return { replies: [check.error], completed: false };
     }
@@ -151,7 +197,7 @@ async function processMobileMessage(store, phoneNumber, text, onFlowComplete) {
 
   // Validate answer if currently waiting on a question step
   if (currentStep && currentStep.type === 'question' && session.awaitingReply) {
-    const check = validateStepInput(trimmed, currentStep.validation);
+    const check = validateStepInput(input, currentStep.validation);
     if (!check.valid) {
       return { replies: [check.error], completed: false };
     }
@@ -164,8 +210,7 @@ async function processMobileMessage(store, phoneNumber, text, onFlowComplete) {
   while (session.stepIndex < steps.length) {
     const step = steps[session.stepIndex];
     const vars = { ...settings, ...session.collected, phone_number: phoneNumber };
-    const msg = interpolate(step.text, vars);
-    replies.push(msg);
+    replies.push(buildStepReply(step, vars));
 
     if (step.type === 'question') {
       session.awaitingReply = true;

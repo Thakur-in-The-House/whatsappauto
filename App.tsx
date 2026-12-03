@@ -19,11 +19,45 @@ import nodejs from 'nodejs-mobile-react-native';
 const { WABotService } = NativeModules;
 const ENGINE_URL = 'http://127.0.0.1:4567';
 
+interface EngineStatus {
+  deviceId?: string;
+  licenseValid: boolean;
+  waStatus: string;
+  submissionsCount: number;
+  activeSessions: number;
+  lockReason?: string | null;
+  connectedWaNumber?: string | null;
+  lastWaError?: string | null;
+  pairingCode?: string | null;
+  qrCodeDataUrl?: string | null;
+  adminUrl?: string;
+}
+
+interface FlowStep {
+  id: string;
+  type: string;
+  text: string;
+  saveAs?: string;
+  validation?: string;
+}
+
+interface ChatBubble {
+  from: 'user' | 'bot';
+  text: string;
+}
+
+interface Submission {
+  id: string | number;
+  phoneNumber: string;
+  sheetSynced?: boolean;
+  collected?: Record<string, string>;
+}
+
 export default function App() {
   const [tab, setTab] = useState('home');
   const [engineReady, setEngineReady] = useState(false);
   const adminUrlInitialized = useRef(false);
-  const [status, setStatus] = useState({
+  const [status, setStatus] = useState<EngineStatus>({
     licenseValid: false,
     waStatus: 'disconnected',
     submissionsCount: 0,
@@ -41,26 +75,26 @@ export default function App() {
   const [pairingPhone, setPairingPhone] = useState('');
 
   // Questions
-  const [flow, setFlow] = useState({ steps: [] });
+  const [flow, setFlow] = useState<{ steps: FlowStep[] }>({ steps: [] });
   const [newQuestionText, setNewQuestionText] = useState('');
   const [newFieldName, setNewFieldName] = useState('');
   const [newValidation, setNewValidation] = useState('text');
 
   // Test Chat
   const [testMsg, setTestMsg] = useState('');
-  const [testReplies, setTestReplies] = useState([]);
+  const [testReplies, setTestReplies] = useState<ChatBubble[]>([]);
 
   // Leads & Sheets
-  const [submissions, setSubmissions] = useState([]);
+  const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [sheetId, setSheetId] = useState('');
   const [saJson, setSaJson] = useState('');
   const [bootError, setBootError] = useState('');
 
   useEffect(() => {
-    const sub = nodejs.channel.addListener('message', (msg) => {
+    const sub = nodejs.channel.addListener('message', (msg: unknown) => {
       try {
-        const parsed = typeof msg === 'string' ? JSON.parse(msg) : msg;
-        if (parsed?.type === 'error') setBootError(parsed.error);
+        const parsed = typeof msg === 'string' ? JSON.parse(msg) : (msg as Record<string, any>);
+        if (parsed?.type === 'error') setBootError(String(parsed.error));
         if (parsed?.type === 'ready') refreshStatus();
       } catch {}
     });
@@ -90,7 +124,7 @@ export default function App() {
           setAdminUrl(data.adminUrl);
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       setBootError(err?.message || 'Waiting for local engine...');
     }
   }
@@ -156,8 +190,8 @@ export default function App() {
       });
       await refreshStatus();
       Alert.alert('✅ Activated!', `Welcome, ${data.customer?.businessName || 'Customer'}!`);
-    } catch (err) {
-      setErrorMsg(err.message);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Activation failed');
     }
   }
 
@@ -167,8 +201,8 @@ export default function App() {
       const data = await res.json();
       if (!data.ok) Alert.alert('WhatsApp Error', data.error || 'Failed to start QR');
       refreshStatus();
-    } catch (err) {
-      Alert.alert('Error', err.message);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message || 'Failed to start QR');
     }
   }
 
@@ -187,8 +221,8 @@ export default function App() {
       const data = await res.json();
       if (!data.ok) Alert.alert('WhatsApp Error', data.error || 'Failed to request pairing code');
       refreshStatus();
-    } catch (err) {
-      Alert.alert('Error', err.message);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message || 'Failed to request pairing code');
     }
   }
 
@@ -212,7 +246,7 @@ export default function App() {
     });
   }
 
-  async function removeQuestion(id) {
+  async function removeQuestion(id: string) {
     const updated = { ...flow, steps: (flow.steps || []).filter((s) => s.id !== id) };
     setFlow(updated);
     await fetch(`${ENGINE_URL}/flow`, {
@@ -235,7 +269,7 @@ export default function App() {
     setTestReplies((prev) => [
       ...prev,
       { from: 'user', text: msg },
-      ...(result.replies || []).map((r) => ({ from: 'bot', text: r }))
+      ...(result.replies || []).map((r: string) => ({ from: 'bot' as const, text: r }))
     ]);
   }
 
@@ -249,8 +283,8 @@ export default function App() {
         body: JSON.stringify({ spreadsheetId: sheetId.trim(), credentials })
       });
       Alert.alert('✅ Saved', 'Google Sheets config saved!');
-    } catch (err) {
-      setErrorMsg(`Invalid JSON: ${err.message}`);
+    } catch (err: any) {
+      setErrorMsg(`Invalid JSON: ${err?.message || 'Invalid JSON'}`);
     }
   }
 

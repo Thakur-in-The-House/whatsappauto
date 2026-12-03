@@ -1,6 +1,11 @@
 try {
   require('node:dns').setDefaultResultOrder('ipv4first');
 } catch {}
+try {
+  if (!globalThis.crypto) {
+    globalThis.crypto = require('node:crypto').webcrypto;
+  }
+} catch {}
 const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');

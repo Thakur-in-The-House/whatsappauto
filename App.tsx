@@ -122,28 +122,29 @@ export default function App() {
     setAdminUrl(targetUrl);
 
     try {
-      const regRes = await fetch(`${targetUrl}/api/device/register`, {
+      // Perform HTTPS request using React Native's native Android OkHttp stack
+      const res = await fetch(`${targetUrl}/api/device/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           customerId: customerId.trim(),
           licenseKey: licenseKey.trim(),
           whatsappNumber: whatsappNumber.trim(),
-          deviceId: status.deviceId || 'android-device-001',
+          deviceId: status.deviceId || `android-${Date.now()}`,
           appVersion: '2.0.0',
           engineVersion: '2.0.0'
         })
       });
-      const raw = await regRes.text();
+      const rawText = await res.text();
       let data;
       try {
-        data = JSON.parse(raw);
+        data = JSON.parse(rawText);
       } catch {
-        throw new Error(`Server returned non-JSON (${regRes.status}). Check your Super Admin URL.`);
+        throw new Error(`Server returned non-JSON (${res.status}). Check your Super Admin URL.`);
       }
-      if (!regRes.ok) throw new Error(data.error || 'Activation failed');
+      if (!res.ok) throw new Error(data.error || 'Activation failed');
 
-      const saveRes = await fetch(`${ENGINE_URL}/activate-token`, {
+      await fetch(`${ENGINE_URL}/activate-token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -153,8 +154,6 @@ export default function App() {
           customer: data.customer
         })
       });
-      if (!saveRes.ok) throw new Error('Failed to save license to local engine');
-
       await refreshStatus();
       Alert.alert('✅ Activated!', `Welcome, ${data.customer?.businessName || 'Customer'}!`);
     } catch (err) {

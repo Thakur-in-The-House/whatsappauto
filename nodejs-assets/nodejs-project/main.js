@@ -115,13 +115,14 @@ async function startWhatsApp({ pairingPhone = null, force = false } = {}) {
 
   try {
     const QRCode = require('qrcode');
+    const baileys = await import('@whiskeysockets/baileys');
+    const makeWASocket = baileys.default?.default || baileys.default || baileys.makeWASocket;
     const {
-      default: makeWASocket,
       useMultiFileAuthState,
       DisconnectReason,
       Browsers,
       fetchLatestBaileysVersion
-    } = require('@whiskeysockets/baileys');
+    } = baileys;
 
     const authDir = path.join(DATA_DIR, 'auth_baileys');
     fs.mkdirSync(authDir, { recursive: true });

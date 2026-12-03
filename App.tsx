@@ -12,7 +12,8 @@ import {
   Alert,
   Platform,
   StatusBar,
-  ActivityIndicator
+  ActivityIndicator,
+  DeviceEventEmitter
 } from 'react-native';
 import nodejs from 'nodejs-mobile-react-native';
 
@@ -118,11 +119,18 @@ export default function App() {
       WABotService?.startAlwaysOnService();
     }
 
+    const netSub = DeviceEventEmitter.addListener('onNetworkRestored', () => {
+      fetch(`${ENGINE_URL}/whatsapp/reconnect`, { method: 'POST' })
+        .then(() => refreshStatus())
+        .catch(() => {});
+    });
+
     refreshStatus();
     const timer = setInterval(refreshStatus, 2500);
     return () => {
       clearInterval(timer);
       sub?.remove?.();
+      netSub.remove();
     };
   }, []);
 

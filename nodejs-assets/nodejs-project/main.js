@@ -55,6 +55,7 @@ let lastSheetError = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let userLoggedOut = false;
+let connectingStartedAt = 0;
 const jidQueues = new Map();
 
 function hasRegisteredSession() {
@@ -258,7 +259,7 @@ async function startWhatsApp({ pairingPhone = null, force = false, isReconnect =
   if (waStatus === 'connected' && !force) {
     return { ok: true, waStatus, connectedWaNumber };
   }
-  if (isReconnect && waStatus === 'connecting') {
+  if (isReconnect && waStatus === 'connecting' && Date.now() - connectingStartedAt < 25000) {
     return { ok: true, waStatus };
   }
 
@@ -267,6 +268,7 @@ async function startWhatsApp({ pairingPhone = null, force = false, isReconnect =
   }
 
   waStatus = 'connecting';
+  connectingStartedAt = Date.now();
   pairingCode = null;
   qrCodeDataUrl = null;
   lastWaError = null;
@@ -512,6 +514,18 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, await startWhatsApp());
     }
 
+    if (url === '/whatsapp/reconnect' && req.method === 'POST') {
+      if (userLoggedOut || !hasRegisteredSession()) {
+        return sendJson(res, 200, { ok: false, waStatus });
+      }
+      const wsClosed = sock && sock.ws && sock.ws.isOpen === false;
+      if (waStatus !== 'connected' || wsClosed) {
+        reconnectAttempt = 0;
+        return sendJson(res, 200, await startWhatsApp({ force: true, isReconnect: true }));
+      }
+      return sendJson(res, 200, { ok: true, waStatus });
+    }
+
     if (url === '/whatsapp/pairing-code' && req.method === 'POST') {
       return sendJson(res, 200, await startWhatsApp({ pairingPhone: body.phoneNumber }));
     }
@@ -628,12 +642,15 @@ if (require.main === module) {
     if (guard.verifyOffline().valid && hasRegisteredSession()) {
       startWhatsApp({ isReconnect: true });
     }
-    // 45-second watchdog keeps WhatsApp connected even after phone lock or network switch
+    // 15-second watchdog: recover from disconnected OR stuck-connecting states
     setInterval(() => {
-      if (!userLoggedOut && waStatus === 'disconnected' && guard.verifyOffline().valid && hasRegisteredSession()) {
-        startWhatsApp({ isReconnect: true });
+      if (userLoggedOut || !guard.verifyOffline().valid || !hasRegisteredSession()) return;
+      const stuckConnecting = waStatus === 'connecting' && Date.now() - connectingStartedAt > 25000;
+      const wsClosed = waStatus === 'connected' && sock?.ws && sock.ws.isOpen === false;
+      if (waStatus === 'disconnected' || stuckConnecting || wsClosed) {
+        startWhatsApp({ force: stuckConnecting || wsClosed, isReconnect: true });
       }
-    }, 45000);
+    }, 15000);
   });
 }
 

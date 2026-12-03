@@ -73,6 +73,7 @@ export default function App() {
 
   // WhatsApp Pairing
   const [pairingPhone, setPairingPhone] = useState('');
+  const [waConnecting, setWaConnecting] = useState(false);
 
   // Questions
   const [flow, setFlow] = useState<{ steps: FlowStep[] }>({ steps: [] });
@@ -196,13 +197,16 @@ export default function App() {
   }
 
   async function connectWithQR() {
+    setWaConnecting(true);
     try {
       const res = await fetch(`${ENGINE_URL}/whatsapp/start`, { method: 'POST' });
       const data = await res.json();
       if (!data.ok) Alert.alert('WhatsApp Error', data.error || 'Failed to start QR');
-      refreshStatus();
+      await refreshStatus();
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'Failed to start QR');
+    } finally {
+      setWaConnecting(false);
     }
   }
 
@@ -212,6 +216,7 @@ export default function App() {
       Alert.alert('Enter Phone Number', 'Include country code, e.g. 919876543210');
       return;
     }
+    setWaConnecting(true);
     try {
       const res = await fetch(`${ENGINE_URL}/whatsapp/pairing-code`, {
         method: 'POST',
@@ -220,9 +225,11 @@ export default function App() {
       });
       const data = await res.json();
       if (!data.ok) Alert.alert('WhatsApp Error', data.error || 'Failed to request pairing code');
-      refreshStatus();
+      await refreshStatus();
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'Failed to request pairing code');
+    } finally {
+      setWaConnecting(false);
     }
   }
 
@@ -429,11 +436,15 @@ export default function App() {
                   value={pairingPhone}
                   onChangeText={setPairingPhone}
                 />
-                <TouchableOpacity style={styles.btnPrimary} onPress={connectWithPairingCode}>
-                  <Text style={styles.btnText}>🔢 Link with 8-Digit Pairing Code</Text>
+                <TouchableOpacity style={styles.btnPrimary} onPress={connectWithPairingCode} disabled={waConnecting}>
+                  <Text style={styles.btnText}>
+                    {waConnecting ? '⏳ Connecting to WhatsApp...' : '🔢 Link with 8-Digit Pairing Code'}
+                  </Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.btnSecondary} onPress={connectWithQR}>
-                  <Text style={styles.btnSecText}>📷 Link with QR Code</Text>
+                <TouchableOpacity style={styles.btnSecondary} onPress={connectWithQR} disabled={waConnecting}>
+                  <Text style={styles.btnSecText}>
+                    {waConnecting ? '⏳ Generating QR...' : '📷 Link with QR Code'}
+                  </Text>
                 </TouchableOpacity>
               </>
             )}

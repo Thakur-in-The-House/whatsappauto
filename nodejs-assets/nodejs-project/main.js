@@ -91,20 +91,21 @@ async function syncSubmissionToSheet(submission) {
   }
 }
 
-async function startWhatsApp({ pairingPhone = null } = {}) {
+async function startWhatsApp({ pairingPhone = null, force = false } = {}) {
   const check = guard.verifyOffline();
   if (!check.valid) {
     lockReason = check.reason;
     return { ok: false, error: check.reason };
   }
   lockReason = null;
-  if (waStatus === 'connected' || waStatus === 'connecting') {
-    if (pairingPhone && sock && !sock.authState?.creds?.registered) {
-      const clean = String(pairingPhone).replace(/\D/g, '');
-      pairingCode = await sock.requestPairingCode(clean);
-      return { ok: true, waStatus, pairingCode };
-    }
-    return { ok: true, waStatus, pairingCode };
+
+  if (waStatus === 'connected' && !force) {
+    return { ok: true, waStatus, connectedWaNumber };
+  }
+
+  // Always reset a stuck/previous connecting or QR attempt when user clicks Connect
+  if (sock) {
+    await stopWhatsApp();
   }
 
   waStatus = 'connecting';
@@ -112,100 +113,150 @@ async function startWhatsApp({ pairingPhone = null } = {}) {
   qrCodeDataUrl = null;
   lastWaError = null;
 
-  const QRCode = require('qrcode');
-  const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+  try {
+    const QRCode = require('qrcode');
+    const {
+      default: makeWASocket,
+      useMultiFileAuthState,
+      DisconnectReason,
+      Browsers,
+      fetchLatestBaileysVersion
+    } = require('@whiskeysockets/baileys');
 
-  const authDir = path.join(DATA_DIR, 'auth_baileys');
-  fs.mkdirSync(authDir, { recursive: true });
-  const { state, saveCreds } = await useMultiFileAuthState(authDir);
+    const authDir = path.join(DATA_DIR, 'auth_baileys');
+    fs.mkdirSync(authDir, { recursive: true });
+    const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
-  sock = makeWASocket({
-    auth: state,
-    printQRInTerminal: false,
-    browser: ['WABot Pro', 'Chrome', '1.0.0'],
-    syncFullHistory: false,
-    markOnlineOnConnect: false,
-    shouldSyncHistoryMessage: () => false
-  });
+    let version;
+    try {
+      const vRes = await Promise.race([
+        fetchLatestBaileysVersion(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('version timeout')), 5000))
+      ]);
+      version = vRes?.version;
+    } catch {}
 
-  sock.ev.on('creds.update', saveCreds);
+    sock = makeWASocket({
+      ...(version ? { version } : {}),
+      auth: state,
+      printQRInTerminal: false,
+      browser: Browsers.ubuntu('Chrome'),
+      syncFullHistory: false,
+      markOnlineOnConnect: false,
+      shouldSyncHistoryMessage: () => false
+    });
 
-  if (pairingPhone && !state.creds.registered) {
-    setTimeout(async () => {
+    sock.ev.on('creds.update', saveCreds);
+
+    let pairingRequested = false;
+    let wasConnectedBefore = Boolean(state.creds?.registered);
+
+    sock.ev.on('connection.update', async (update) => {
       try {
-        if (sock && !state.creds.registered) {
-          const clean = String(pairingPhone).replace(/\D/g, '');
-          pairingCode = await sock.requestPairingCode(clean);
+        const { connection, lastDisconnect, qr } = update;
+
+        if (qr) {
+          if (pairingPhone && !state.creds.registered && !pairingRequested) {
+            pairingRequested = true;
+            try {
+              const clean = String(pairingPhone).replace(/\D/g, '');
+              const code = await sock.requestPairingCode(clean);
+              pairingCode = code;
+              waStatus = 'pairing';
+            } catch (err) {
+              lastWaError = err?.message || 'Failed to get pairing code';
+              store.logError('pairing', lastWaError);
+            }
+          } else if (!pairingPhone) {
+            waStatus = 'qr';
+            qrCodeDataUrl = await QRCode.toDataURL(qr);
+          }
+        }
+
+        if (connection === 'close') {
+          const code = lastDisconnect?.error?.output?.statusCode;
+          const errMsg = lastDisconnect?.error?.message || `Disconnected (code ${code || 'unknown'})`;
+          waStatus = 'disconnected';
+          qrCodeDataUrl = null;
+
+          if (code === DisconnectReason.restartRequired || (wasConnectedBefore && code !== DisconnectReason.loggedOut)) {
+            if (guard.verifyOffline().valid) {
+              setTimeout(() => startWhatsApp(), 2500);
+            }
+          } else if (code !== DisconnectReason.loggedOut) {
+            lastWaError = errMsg;
+            store.logError('wa_close', errMsg);
+          }
+        } else if (connection === 'open') {
+          wasConnectedBefore = true;
+          connectedWaNumber = sock.user?.id?.split(':')[0] || null;
+          const numCheck = guard.verifyOffline(connectedWaNumber);
+          if (!numCheck.valid) {
+            lockReason = numCheck.reason;
+            store.logError('license', numCheck.reason);
+            await stopWhatsApp();
+            return;
+          }
+          waStatus = 'connected';
+          lastWaError = null;
+          qrCodeDataUrl = null;
+          pairingCode = null;
         }
       } catch (err) {
-        lastWaError = err.message;
-        store.logError('pairing', err.message);
+        lastWaError = err?.message || 'Connection update error';
+        store.logError('wa_update', lastWaError);
       }
-    }, 2000);
+    });
+
+    sock.ev.on('messages.upsert', async (m) => {
+      const messages = m.messages || [];
+      for (const msg of messages) {
+        if (!msg || !msg.message || msg.key.fromMe) continue;
+        if (!guard.verifyOffline(connectedWaNumber).valid) continue;
+
+        const jid = msg.key.remoteJid || '';
+        if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+
+        const text =
+          msg.message.conversation ||
+          msg.message.extendedTextMessage?.text ||
+          msg.message.buttonsResponseMessage?.selectedDisplayText ||
+          msg.message.listResponseMessage?.title ||
+          '';
+        if (!text) continue;
+
+        const phone = jid.replace('@s.whatsapp.net', '').replace('@lid', '');
+        const prev = jidQueues.get(jid) || Promise.resolve();
+        const next = prev
+          .then(async () => {
+            const result = await processMobileMessage(store, phone, text, syncSubmissionToSheet);
+            for (const reply of result.replies || []) {
+              await new Promise((r) => setTimeout(r, Number(store.state.settings.replyDelayMs || 800)));
+              if (sock) await sock.sendMessage(jid, { text: reply });
+            }
+          })
+          .catch((err) => store.logError('message', err.message));
+        jidQueues.set(jid, next);
+      }
+    });
+
+    // Wait briefly (up to 8s) so QR / Pairing Code / error is ready for the UI immediately
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (qrCodeDataUrl || pairingCode || lastWaError || waStatus === 'connected') break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+
+    if (lastWaError && !qrCodeDataUrl && !pairingCode && waStatus !== 'connected') {
+      return { ok: false, error: lastWaError, waStatus };
+    }
+    return { ok: true, waStatus, qrCodeDataUrl, pairingCode };
+  } catch (err) {
+    waStatus = 'disconnected';
+    lastWaError = err?.message || 'Failed to start WhatsApp engine';
+    store.logError('wa_start', lastWaError);
+    return { ok: false, error: lastWaError };
   }
-
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-    if (qr && !pairingPhone) {
-      waStatus = 'qr';
-      qrCodeDataUrl = await QRCode.toDataURL(qr);
-    }
-    if (connection === 'close') {
-      const code = lastDisconnect?.error?.output?.statusCode;
-      waStatus = 'disconnected';
-      qrCodeDataUrl = null;
-      pairingCode = null;
-      if (code !== DisconnectReason.loggedOut && guard.verifyOffline().valid) {
-        setTimeout(() => startWhatsApp(), 3000);
-      }
-    } else if (connection === 'open') {
-      connectedWaNumber = sock.user?.id?.split(':')[0] || null;
-      const numCheck = guard.verifyOffline(connectedWaNumber);
-      if (!numCheck.valid) {
-        lockReason = numCheck.reason;
-        store.logError('license', numCheck.reason);
-        await stopWhatsApp();
-        return;
-      }
-      waStatus = 'connected';
-      qrCodeDataUrl = null;
-      pairingCode = null;
-    }
-  });
-
-  sock.ev.on('messages.upsert', async (m) => {
-    const messages = m.messages || [];
-    for (const msg of messages) {
-      if (!msg || !msg.message || msg.key.fromMe) continue;
-      if (!guard.verifyOffline(connectedWaNumber).valid) continue;
-
-      const jid = msg.key.remoteJid || '';
-      if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
-
-      const text =
-        msg.message.conversation ||
-        msg.message.extendedTextMessage?.text ||
-        msg.message.buttonsResponseMessage?.selectedDisplayText ||
-        msg.message.listResponseMessage?.title ||
-        '';
-      if (!text) continue;
-
-      const phone = jid.replace('@s.whatsapp.net', '').replace('@lid', '');
-      const prev = jidQueues.get(jid) || Promise.resolve();
-      const next = prev
-        .then(async () => {
-          const result = await processMobileMessage(store, phone, text, syncSubmissionToSheet);
-          for (const reply of result.replies || []) {
-            await new Promise((r) => setTimeout(r, Number(store.state.settings.replyDelayMs || 800)));
-            if (sock) await sock.sendMessage(jid, { text: reply });
-          }
-        })
-        .catch((err) => store.logError('message', err.message));
-      jidQueues.set(jid, next);
-    }
-  });
-
-  return { ok: true, waStatus };
 }
 
 async function stopWhatsApp() {
@@ -234,8 +285,9 @@ function sendJson(res, status, obj) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = req.url.split('?')[0];
-  const body = req.method === 'POST' || req.method === 'PUT' ? await readJsonBody(req) : {};
+  try {
+    const url = req.url.split('?')[0];
+    const body = req.method === 'POST' || req.method === 'PUT' ? await readJsonBody(req) : {};
 
   if (url === '/status') {
     const lic = guard.verifyOffline();
@@ -341,7 +393,12 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, store.state.submissions.slice().reverse());
   }
 
-  sendJson(res, 404, { error: 'Not found' });
+    sendJson(res, 404, { error: 'Not found' });
+  } catch (err) {
+    lastWaError = err?.message || 'Internal engine error';
+    store.logError('http', lastWaError);
+    sendJson(res, 500, { ok: false, error: lastWaError });
+  }
 });
 
 if (require.main === module) {

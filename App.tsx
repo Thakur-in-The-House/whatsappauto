@@ -61,7 +61,8 @@ interface Submission {
 }
 
 export default function App() {
-  const [tab, setTab] = useState('home');
+  const [tab, setTab] = useState<'home' | 'questions' | 'test' | 'data' | 'sheets'>('home');
+  const [connectMode, setConnectMode] = useState<'cloud' | 'direct'>('cloud');
   const [engineReady, setEngineReady] = useState(false);
   const adminUrlInitialized = useRef(false);
   const [status, setStatus] = useState<EngineStatus>({
@@ -78,11 +79,11 @@ export default function App() {
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  // WhatsApp Pairing
+  // Direct Link
   const [pairingPhone, setPairingPhone] = useState('');
   const [waConnecting, setWaConnecting] = useState(false);
 
-  // Questions
+  // Flow
   const [flow, setFlow] = useState<{ steps: FlowStep[] }>({ steps: [] });
   const [newStepType, setNewStepType] = useState<'question' | 'message'>('question');
   const [newQuestionText, setNewQuestionText] = useState('');
@@ -106,12 +107,13 @@ export default function App() {
   const [sheetInfo, setSheetInfo] = useState<{ hasCredentials?: boolean; clientEmail?: string; lastSheetError?: string | null }>({});
   const [bootError, setBootError] = useState('');
 
-  // Official Meta Cloud API (Edge Relay)
+  // Official Cloud API
   const [cloudRelayUrl, setCloudRelayUrl] = useState('https://wabot-cloud-relay.pstech.workers.dev');
   const [cloudPhoneNumberId, setCloudPhoneNumberId] = useState('');
   const [cloudAccessToken, setCloudAccessToken] = useState('');
   const [cloudSavedToken, setCloudSavedToken] = useState(false);
   const [cloudStatusMsg, setCloudStatusMsg] = useState('');
+  const [showAdvancedCloud, setShowAdvancedCloud] = useState(false);
 
   useEffect(() => {
     const sub = nodejs.channel.addListener('message', (msg: unknown) => {
@@ -151,12 +153,10 @@ export default function App() {
       setStatus(data);
       if (!adminUrlInitialized.current) {
         adminUrlInitialized.current = true;
-        if (data.adminUrl) {
-          setAdminUrl(data.adminUrl);
-        }
+        if (data.adminUrl) setAdminUrl(data.adminUrl);
       }
     } catch (err: any) {
-      setBootError(err?.message || 'Waiting for local engine...');
+      setBootError(err?.message || 'Starting...');
     }
   }
 
@@ -203,7 +203,7 @@ export default function App() {
     const targetRelay = cloudRelayUrl.trim().replace(/\/+$/, '');
     const pid = cloudPhoneNumberId.trim();
     if (!targetRelay || !pid) {
-      if (showAlert) Alert.alert('Missing Info', 'Enter Cloud Relay URL and Meta Phone Number ID.');
+      if (showAlert) Alert.alert('Missing Details', 'Please enter your Phone Number ID.');
       return;
     }
     try {
@@ -232,14 +232,14 @@ export default function App() {
         })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Cloud sync failed');
+      if (!res.ok) throw new Error(data.error || 'Sync failed');
       setCloudAccessToken('');
       setCloudSavedToken(true);
-      setCloudStatusMsg(`✅ Synced to Cloud Edge (${data.status || 'active'})`);
-      if (showAlert) Alert.alert('☁️ Synced!', 'Flow, Google Sheets & Meta Cloud API synced to Cloudflare Edge.');
+      setCloudStatusMsg('Connected & Synced');
+      if (showAlert) Alert.alert('Synced', 'Your automation & Google Sheets are live.');
     } catch (err: any) {
-      setCloudStatusMsg(`❌ ${err?.message || 'Cloud sync failed'}`);
-      if (showAlert) Alert.alert('Cloud Sync Error', err?.message || 'Failed to sync');
+      setCloudStatusMsg(`Error: ${err?.message || 'Sync failed'}`);
+      if (showAlert) Alert.alert('Sync Error', err?.message || 'Failed to sync');
     }
   }
 
@@ -247,21 +247,20 @@ export default function App() {
     const targetRelay = cloudRelayUrl.trim().replace(/\/+$/, '');
     const pid = cloudPhoneNumberId.trim();
     if (!targetRelay || !pid) {
-      Alert.alert('Not Linked', 'Set your Meta Phone Number ID on Home tab first.');
+      Alert.alert('Not Connected', 'Save your Phone Number ID on Home first.');
       return;
     }
     try {
       const res = await fetch(`${targetRelay}/api/tenant/leads?phoneNumberId=${encodeURIComponent(pid)}`);
       const cloudLeads = await res.json();
-      if (!Array.isArray(cloudLeads)) throw new Error('Invalid cloud leads response');
+      if (!Array.isArray(cloudLeads)) throw new Error('Invalid response');
       setSubmissions((prev) => {
         const seen = new Set(prev.map((x) => String(x.id)));
-        const merged = [...cloudLeads.filter((c) => !seen.has(String(c.id))), ...prev];
-        return merged;
+        return [...cloudLeads.filter((c) => !seen.has(String(c.id))), ...prev];
       });
-      Alert.alert('☁️ Cloud Leads', `Loaded ${cloudLeads.length} leads from Cloudflare Edge.`);
+      Alert.alert('Leads Updated', `Loaded ${cloudLeads.length} leads.`);
     } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Failed to load cloud leads');
+      Alert.alert('Error', err?.message || 'Failed to load leads');
     }
   }
 
@@ -269,7 +268,7 @@ export default function App() {
     setErrorMsg('');
     let targetUrl = adminUrl.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/\/+$/, '');
     if (!targetUrl) {
-      setErrorMsg('Please enter your Super Admin URL (e.g. https://xxxx.trycloudflare.com)');
+      setErrorMsg('Enter your Server URL');
       return;
     }
     if (!/^https?:\/\//i.test(targetUrl)) {
@@ -278,7 +277,6 @@ export default function App() {
     setAdminUrl(targetUrl);
 
     try {
-      // Perform HTTPS request using React Native's native Android OkHttp stack
       const res = await fetch(`${targetUrl}/api/device/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -296,7 +294,7 @@ export default function App() {
       try {
         data = JSON.parse(rawText);
       } catch {
-        throw new Error(`Server returned non-JSON (${res.status}). Check your Super Admin URL.`);
+        throw new Error(`Invalid server response (${res.status}).`);
       }
       if (!res.ok) throw new Error(data.error || 'Activation failed');
 
@@ -311,7 +309,7 @@ export default function App() {
         })
       });
       await refreshStatus();
-      Alert.alert('✅ Activated!', `Welcome, ${data.customer?.businessName || 'Customer'}!`);
+      Alert.alert('Activated', `Welcome, ${data.customer?.businessName || 'Partner'}!`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Activation failed');
     }
@@ -322,10 +320,10 @@ export default function App() {
     try {
       const res = await fetch(`${ENGINE_URL}/whatsapp/start`, { method: 'POST' });
       const data = await res.json();
-      if (!data.ok) Alert.alert('WhatsApp Error', data.error || 'Failed to start QR');
+      if (!data.ok) Alert.alert('Connection Issue', data.error || 'Could not generate QR');
       await refreshStatus();
     } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Failed to start QR');
+      Alert.alert('Connection Issue', err?.message || 'Could not generate QR');
     } finally {
       setWaConnecting(false);
     }
@@ -334,7 +332,7 @@ export default function App() {
   async function connectWithPairingCode() {
     const clean = pairingPhone.trim().replace(/\D/g, '');
     if (clean.length < 10) {
-      Alert.alert('Enter Phone Number', 'Include country code, e.g. 919876543210');
+      Alert.alert('Phone Number Required', 'Include country code, e.g. 919876543210');
       return;
     }
     setWaConnecting(true);
@@ -345,10 +343,10 @@ export default function App() {
         body: JSON.stringify({ phoneNumber: clean })
       });
       const data = await res.json();
-      if (!data.ok) Alert.alert('WhatsApp Error', data.error || 'Failed to request pairing code');
+      if (!data.ok) Alert.alert('Connection Issue', data.error || 'Could not generate code');
       await refreshStatus();
     } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Failed to request pairing code');
+      Alert.alert('Connection Issue', err?.message || 'Could not generate code');
     } finally {
       setWaConnecting(false);
     }
@@ -433,7 +431,7 @@ export default function App() {
       if (saJson.trim()) {
         payload.credentials = JSON.parse(saJson);
       } else if (!sheetInfo.hasCredentials) {
-        setErrorMsg('Please paste your Service Account JSON.');
+        setErrorMsg('Paste your Service Account JSON.');
         return;
       }
       const res = await fetch(`${ENGINE_URL}/sheets`, {
@@ -445,9 +443,9 @@ export default function App() {
       if (data.spreadsheetId) setSheetId(data.spreadsheetId);
       setSaJson('');
       await loadSheets();
-      Alert.alert('✅ Saved', 'Google Sheets config saved!');
+      Alert.alert('Saved', 'Google Sheets configuration saved.');
     } catch (err: any) {
-      setErrorMsg(`Invalid JSON: ${err?.message || 'Invalid JSON'}`);
+      setErrorMsg(`Invalid JSON: ${err?.message || 'Check formatting'}`);
     }
   }
 
@@ -458,12 +456,12 @@ export default function App() {
       const data = await res.json();
       await loadSheets();
       if (!data.ok) {
-        setErrorMsg(data.error || 'Sheets test failed');
+        setErrorMsg(data.error || 'Connection test failed');
       } else {
-        Alert.alert('✅ Connected!', 'Test row added to your Google Sheet!');
+        Alert.alert('Connected', 'Test row added to your Google Sheet.');
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Sheets test failed');
+      setErrorMsg(err?.message || 'Connection test failed');
     }
   }
 
@@ -474,8 +472,8 @@ export default function App() {
       await loadSubmissions();
       await loadSheets();
       Alert.alert(
-        'Google Sheets Sync',
-        `Synced ${data.synced} of ${data.totalPending} pending leads.${data.lastSheetError ? `\n\nError: ${data.lastSheetError}` : ''}`
+        'Sync Complete',
+        `Synced ${data.synced} of ${data.totalPending} pending leads.${data.lastSheetError ? `\n\n${data.lastSheetError}` : ''}`
       );
     } catch (err: any) {
       Alert.alert('Sync Error', err?.message || 'Sync failed');
@@ -485,10 +483,12 @@ export default function App() {
   if (!engineReady) {
     return (
       <SafeAreaView style={styles.container}>
+        <StatusBar backgroundColor="#090d16" barStyle="light-content" />
         <View style={styles.loadingBox}>
-          <ActivityIndicator size="large" color="#128C7E" />
-          <Text style={styles.loadingText}>Starting WABot Node.js Engine...</Text>
-          {bootError ? <Text style={[styles.subtitle, { marginTop: 10, textAlign: 'center', paddingHorizontal: 24 }]}>{bootError}</Text> : null}
+          <ActivityIndicator size="large" color="#10b981" />
+          <Text style={styles.brandTitle}>WABot Pro</Text>
+          <Text style={styles.loadingText}>Initializing workspace...</Text>
+          {bootError ? <Text style={styles.mutedSmall}>{bootError}</Text> : null}
         </View>
       </SafeAreaView>
     );
@@ -497,47 +497,50 @@ export default function App() {
   if (!status.licenseValid) {
     return (
       <SafeAreaView style={styles.container}>
-        <StatusBar backgroundColor="#0f172a" barStyle="light-content" />
-        <ScrollView contentContainerStyle={styles.body}>
+        <StatusBar backgroundColor="#090d16" barStyle="light-content" />
+        <ScrollView contentContainerStyle={styles.authBody}>
           <View style={styles.card}>
-            <Text style={styles.logoText}>📱 WABot Pro</Text>
-            <Text style={styles.title}>Activate Your Bot</Text>
-            <Text style={styles.subtitle}>
-              {status.lockReason || 'Enter your Super Admin URL, Customer ID, License Key & WhatsApp Number.'}
+            <Text style={styles.brandTitle}>WABot Pro</Text>
+            <Text style={styles.authSubtitle}>
+              {status.lockReason || 'Activate your business account'}
             </Text>
-            {errorMsg ? <Text style={styles.error}>{errorMsg}</Text> : null}
+            {errorMsg ? <Text style={styles.errorBanner}>{errorMsg}</Text> : null}
+            <Text style={styles.label}>Server URL</Text>
             <TextInput
               style={styles.input}
-              placeholder="Super Admin URL (https://...)"
-              placeholderTextColor="#94a3b8"
+              placeholder="https://..."
+              placeholderTextColor="#64748b"
               autoCapitalize="none"
               value={adminUrl}
               onChangeText={setAdminUrl}
             />
+            <Text style={styles.label}>Customer ID</Text>
             <TextInput
               style={styles.input}
-              placeholder="Customer ID (e.g. 7384)"
-              placeholderTextColor="#94a3b8"
+              placeholder="CUST-0000"
+              placeholderTextColor="#64748b"
               value={customerId}
               onChangeText={setCustomerId}
             />
+            <Text style={styles.label}>License Key</Text>
             <TextInput
               style={styles.input}
-              placeholder="License Key (WA-XXXX-XXXX-XXXX-XXXX)"
-              placeholderTextColor="#94a3b8"
+              placeholder="WA-XXXX-XXXX-XXXX"
+              placeholderTextColor="#64748b"
               value={licenseKey}
               onChangeText={setLicenseKey}
             />
+            <Text style={styles.label}>WhatsApp Business Number</Text>
             <TextInput
               style={styles.input}
-              placeholder="WhatsApp Number (e.g. 919876543210)"
-              placeholderTextColor="#94a3b8"
+              placeholder="919876543210"
+              placeholderTextColor="#64748b"
               keyboardType="phone-pad"
               value={whatsappNumber}
               onChangeText={setWhatsappNumber}
             />
             <TouchableOpacity style={styles.btnPrimary} onPress={handleActivate}>
-              <Text style={styles.btnText}>🚀 Activate Always-On Bot</Text>
+              <Text style={styles.btnText}>Activate Account</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -545,262 +548,305 @@ export default function App() {
     );
   }
 
+  const isCloudLive = cloudSavedToken && Boolean(cloudPhoneNumberId.trim());
+  const statusLabel =
+    status.waStatus === 'connected' ? 'LIVE' : isCloudLive ? 'CLOUD' : status.waStatus?.toUpperCase() || 'OFFLINE';
+  const statusColor = status.waStatus === 'connected' || isCloudLive ? '#10b981' : '#f59e0b';
+
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar backgroundColor="#0f172a" barStyle="light-content" />
+      <StatusBar backgroundColor="#090d16" barStyle="light-content" />
+
+      <View style={styles.header}>
+        <Text style={styles.headerBrand}>WABot Pro</Text>
+        <View style={[styles.statusPill, { borderColor: statusColor }]}>
+          <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+          <Text style={[styles.statusPillText, { color: statusColor }]}>{statusLabel}</Text>
+        </View>
+      </View>
+
       <View style={styles.nav}>
         {[
-          ['home', '🏠 Home'],
-          ['questions', '❓ Flow'],
-          ['test', '💬 Test'],
-          ['data', '📊 Leads'],
-          ['sheets', '📋 Sheets']
+          ['home', 'Home'],
+          ['questions', 'Flow'],
+          ['test', 'Test'],
+          ['data', 'Leads'],
+          ['sheets', 'Sheets']
         ].map(([key, label]) => (
           <TouchableOpacity
             key={key}
             style={[styles.navItem, tab === key && styles.navActive]}
             onPress={() => {
-              setTab(key);
+              setTab(key as any);
               if (key === 'questions') loadFlow();
               if (key === 'data') loadSubmissions();
               if (key === 'sheets') loadSheets();
             }}
           >
-            <Text style={styles.navText}>{label}</Text>
+            <Text style={[styles.navText, tab === key && styles.navTextActive]}>{label}</Text>
           </TouchableOpacity>
         ))}
       </View>
 
       <ScrollView contentContainerStyle={styles.body}>
         {tab === 'home' && (
-          <View style={styles.card}>
-            <Text style={styles.logoText}>📱 WABot Pro (Baileys)</Text>
+          <>
             <View style={styles.statsRow}>
-              <View style={styles.statBox}>
+              <View style={styles.statCard}>
                 <Text style={styles.statNum}>{status.submissionsCount || 0}</Text>
-                <Text style={styles.statLabel}>Leads</Text>
+                <Text style={styles.statLabel}>Total Leads</Text>
               </View>
-              <View style={styles.statBox}>
+              <View style={styles.statCard}>
                 <Text style={styles.statNum}>{status.activeSessions || 0}</Text>
                 <Text style={styles.statLabel}>Active Chats</Text>
               </View>
-              <View style={styles.statBox}>
-                <Text style={[styles.statNum, { color: status.waStatus === 'connected' ? '#22c55e' : '#f59e0b' }]}>
-                  {status.waStatus === 'connected' ? 'ON' : status.waStatus?.toUpperCase()}
-                </Text>
-                <Text style={styles.statLabel}>WhatsApp</Text>
+              <View style={styles.statCard}>
+                <Text style={[styles.statNum, { color: statusColor, fontSize: 18 }]}>{statusLabel}</Text>
+                <Text style={styles.statLabel}>Automation</Text>
               </View>
             </View>
 
-            {status.connectedWaNumber ? (
-              <Text style={styles.subtitle}>Connected: +{status.connectedWaNumber}</Text>
-            ) : null}
-
-            {status.lastWaError ? (
-              <Text style={styles.error}>WhatsApp Error: {status.lastWaError}</Text>
-            ) : null}
-
-            {status.pairingCode ? (
-              <View style={styles.pairingBox}>
-                <Text style={styles.stepType}>8-DIGIT PAIRING CODE</Text>
-                <Text style={styles.pairingCode}>{status.pairingCode}</Text>
-                <Text style={styles.subtitle}>
-                  Open WhatsApp → Linked Devices → Link a Device → Link with phone number instead → Enter this code.
+            <View style={styles.segmentWrap}>
+              <TouchableOpacity
+                style={[styles.segmentBtn, connectMode === 'cloud' && styles.segmentActive]}
+                onPress={() => setConnectMode('cloud')}
+              >
+                <Text style={[styles.segmentText, connectMode === 'cloud' && styles.segmentTextActive]}>
+                  Official Cloud API
                 </Text>
-              </View>
-            ) : null}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.segmentBtn, connectMode === 'direct' && styles.segmentActive]}
+                onPress={() => setConnectMode('direct')}
+              >
+                <Text style={[styles.segmentText, connectMode === 'direct' && styles.segmentTextActive]}>
+                  Direct Link
+                </Text>
+              </TouchableOpacity>
+            </View>
 
-            {status.qrCodeDataUrl ? (
-              <Image source={{ uri: status.qrCodeDataUrl }} style={styles.qr} />
-            ) : null}
-
-            {status.waStatus !== 'connected' && (
-              <>
+            {connectMode === 'cloud' ? (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>WhatsApp Cloud API</Text>
+                {cloudStatusMsg ? (
+                  <Text style={cloudStatusMsg.startsWith('Error') ? styles.errorBanner : styles.successBanner}>
+                    {cloudStatusMsg}
+                  </Text>
+                ) : null}
+                <Text style={styles.label}>Phone Number ID</Text>
                 <TextInput
                   style={styles.input}
-                  placeholder="Phone with country code (e.g. 919876543210)"
-                  placeholderTextColor="#94a3b8"
-                  keyboardType="phone-pad"
-                  value={pairingPhone}
-                  onChangeText={setPairingPhone}
+                  placeholder="Enter Phone Number ID"
+                  placeholderTextColor="#64748b"
+                  keyboardType="numeric"
+                  value={cloudPhoneNumberId}
+                  onChangeText={setCloudPhoneNumberId}
                 />
-                <TouchableOpacity style={styles.btnPrimary} onPress={connectWithPairingCode} disabled={waConnecting}>
-                  <Text style={styles.btnText}>
-                    {waConnecting ? '⏳ Connecting to WhatsApp...' : '🔢 Link with 8-Digit Pairing Code'}
+                <Text style={styles.label}>Access Token</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder={cloudSavedToken ? 'Token saved (paste new to update)' : 'Paste Access Token'}
+                  placeholderTextColor="#64748b"
+                  autoCapitalize="none"
+                  value={cloudAccessToken}
+                  onChangeText={setCloudAccessToken}
+                />
+                <TouchableOpacity onPress={() => setShowAdvancedCloud(!showAdvancedCloud)}>
+                  <Text style={styles.linkText}>
+                    {showAdvancedCloud ? 'Hide Server Endpoint' : 'Server Endpoint Settings'}
                   </Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.btnSecondary} onPress={connectWithQR} disabled={waConnecting}>
-                  <Text style={styles.btnSecText}>
-                    {waConnecting ? '⏳ Generating QR...' : '📷 Link with QR Code'}
-                  </Text>
+                {showAdvancedCloud && (
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Cloud Endpoint URL"
+                    placeholderTextColor="#64748b"
+                    autoCapitalize="none"
+                    value={cloudRelayUrl}
+                    onChangeText={setCloudRelayUrl}
+                  />
+                )}
+                <TouchableOpacity style={styles.btnPrimary} onPress={() => syncToCloudRelay(true)}>
+                  <Text style={styles.btnText}>Save & Sync Automation</Text>
                 </TouchableOpacity>
-              </>
-            )}
+              </View>
+            ) : (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Link WhatsApp</Text>
+                {status.connectedWaNumber ? (
+                  <Text style={styles.successBanner}>Connected: +{status.connectedWaNumber}</Text>
+                ) : null}
+                {status.lastWaError ? <Text style={styles.errorBanner}>{status.lastWaError}</Text> : null}
 
-            {status.waStatus === 'connected' && (
-              <TouchableOpacity
-                style={styles.btnSecondary}
-                onPress={() => fetch(`${ENGINE_URL}/whatsapp/logout`, { method: 'POST' }).then(refreshStatus)}
-              >
-                <Text style={styles.btnSecText}>🔌 Disconnect WhatsApp</Text>
-              </TouchableOpacity>
-            )}
+                {status.pairingCode ? (
+                  <View style={styles.pairingBox}>
+                    <Text style={styles.label}>8-DIGIT PAIRING CODE</Text>
+                    <Text style={styles.pairingCode}>{status.pairingCode}</Text>
+                    <Text style={styles.mutedSmall}>
+                      WhatsApp → Linked Devices → Link with phone number
+                    </Text>
+                  </View>
+                ) : null}
 
-            {Platform.OS === 'android' && (
-              <TouchableOpacity
-                style={styles.btnSecondary}
-                onPress={() => WABotService?.requestBatteryOptimizationExemption()}
-              >
-                <Text style={styles.btnSecText}>🔋 Enable Unrestricted Battery (24/7)</Text>
-              </TouchableOpacity>
-            )}
+                {status.qrCodeDataUrl ? <Image source={{ uri: status.qrCodeDataUrl }} style={styles.qr} /> : null}
 
-            <View style={styles.divider} />
-            <Text style={styles.title}>☁️ Official Meta Cloud API (Ban-Free 24/7)</Text>
-            <Text style={styles.subtitle}>
-              Runs on Cloudflare Edge even when your phone is off or locked.
-            </Text>
-            {cloudStatusMsg ? <Text style={styles.subtitle}>{cloudStatusMsg}</Text> : null}
-            <TextInput
-              style={styles.input}
-              placeholder="Cloud Relay URL (https://wabot-cloud-relay...workers.dev)"
-              placeholderTextColor="#94a3b8"
-              autoCapitalize="none"
-              value={cloudRelayUrl}
-              onChangeText={setCloudRelayUrl}
-            />
-            <TextInput
-              style={styles.input}
-              placeholder="Meta Phone Number ID (e.g. 100200300400)"
-              placeholderTextColor="#94a3b8"
-              keyboardType="numeric"
-              value={cloudPhoneNumberId}
-              onChangeText={setCloudPhoneNumberId}
-            />
-            <TextInput
-              style={styles.input}
-              placeholder={cloudSavedToken ? 'Token saved (paste new to update)' : 'Meta Permanent Access Token (EAAG...)'}
-              placeholderTextColor="#94a3b8"
-              autoCapitalize="none"
-              value={cloudAccessToken}
-              onChangeText={setCloudAccessToken}
-            />
-            <TouchableOpacity style={styles.btnPrimary} onPress={() => syncToCloudRelay(true)}>
-              <Text style={styles.btnText}>☁️ Save & Sync Flow + Sheets to Cloud</Text>
-            </TouchableOpacity>
-          </View>
+                {status.waStatus !== 'connected' ? (
+                  <>
+                    <Text style={styles.label}>WhatsApp Number (with country code)</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="919876543210"
+                      placeholderTextColor="#64748b"
+                      keyboardType="phone-pad"
+                      value={pairingPhone}
+                      onChangeText={setPairingPhone}
+                    />
+                    <TouchableOpacity style={styles.btnPrimary} onPress={connectWithPairingCode} disabled={waConnecting}>
+                      <Text style={styles.btnText}>
+                        {waConnecting ? 'Connecting...' : 'Get 8-Digit Pairing Code'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.btnSecondary} onPress={connectWithQR} disabled={waConnecting}>
+                      <Text style={styles.btnSecText}>
+                        {waConnecting ? 'Generating QR...' : 'Scan QR Code'}
+                      </Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  <TouchableOpacity
+                    style={styles.btnSecondary}
+                    onPress={() => fetch(`${ENGINE_URL}/whatsapp/logout`, { method: 'POST' }).then(refreshStatus)}
+                  >
+                    <Text style={styles.btnSecText}>Disconnect WhatsApp</Text>
+                  </TouchableOpacity>
+                )}
+
+                {Platform.OS === 'android' && (
+                  <TouchableOpacity
+                    style={styles.btnGhost}
+                    onPress={() => WABotService?.requestBatteryOptimizationExemption()}
+                  >
+                    <Text style={styles.btnGhostText}>Keep Running in Background</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+          </>
         )}
 
         {tab === 'questions' && (
           <View style={styles.card}>
-            <Text style={styles.title}>Bot Flow ({flow.steps?.length || 0} steps)</Text>
-            <Text style={styles.subtitle}>
-              Tip: Use {'{{name}}'} in later questions to greet by name. At the end, the bot automatically shows all details for the customer to reply OK or fix any field.
-            </Text>
+            <Text style={styles.cardTitle}>Conversation Flow ({flow.steps?.length || 0})</Text>
             {(flow.steps || []).map((s, idx) => (
               <View key={s.id} style={styles.stepBox}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                <View style={styles.stepHeader}>
                   <Text style={styles.stepType}>
-                    #{idx + 1} • {s.type?.toUpperCase()} {(s.validation || 'any').toUpperCase()}
+                    #{idx + 1} • {(s.validation || s.type || 'msg').toUpperCase()}
                     {s.saveAs ? ` → ${s.saveAs}` : ''}
-                    {s.mediaType && s.mediaType !== 'none' ? ` • [${s.mediaType.toUpperCase()}]` : ''}
+                    {s.mediaType && s.mediaType !== 'none' ? ` • ${s.mediaType.toUpperCase()}` : ''}
                   </Text>
                   <TouchableOpacity onPress={() => removeQuestion(s.id)}>
-                    <Text style={{ color: '#f87171', fontWeight: '700' }}>✕</Text>
+                    <Text style={styles.deleteBtn}>Remove</Text>
                   </TouchableOpacity>
                 </View>
                 <Text style={styles.stepText}>{s.text}</Text>
               </View>
             ))}
+
             <View style={styles.divider} />
-            <Text style={styles.subtitle}>Step Type:</Text>
-            <View style={styles.validationRow}>
+            <Text style={styles.label}>Step Mode</Text>
+            <View style={styles.chipRow}>
               {(['question', 'message'] as const).map((t) => (
                 <TouchableOpacity
                   key={t}
-                  style={[styles.validChip, newStepType === t && styles.validChipActive]}
+                  style={[styles.chip, newStepType === t && styles.chipActive]}
                   onPress={() => setNewStepType(t)}
                 >
-                  <Text style={[styles.validChipText, newStepType === t && { color: '#fff' }]}>
-                    {t === 'question' ? 'Ask & Save Reply' : 'Send Info / Media'}
+                  <Text style={[styles.chipText, newStepType === t && styles.chipTextActive]}>
+                    {t === 'question' ? 'Ask Question' : 'Send Message'}
                   </Text>
                 </TouchableOpacity>
               ))}
             </View>
+
             <TextInput
               style={styles.input}
-              placeholder={newStepType === 'question' ? 'Question text (e.g. Share your location)' : 'Message / Caption text'}
-              placeholderTextColor="#94a3b8"
+              placeholder={newStepType === 'question' ? 'Enter question (use {{name}} to personalize)' : 'Enter message or caption'}
+              placeholderTextColor="#64748b"
               value={newQuestionText}
               onChangeText={setNewQuestionText}
             />
+
             {newStepType === 'question' && (
               <>
                 <TextInput
                   style={styles.input}
-                  placeholder="Save as field name (e.g. name, location, document)"
-                  placeholderTextColor="#94a3b8"
+                  placeholder="Field name (e.g. name, email, location)"
+                  placeholderTextColor="#64748b"
                   value={newFieldName}
                   onChangeText={setNewFieldName}
                 />
-                <Text style={styles.subtitle}>Expected Customer Input:</Text>
-                <View style={styles.validationRow}>
+                <Text style={styles.label}>Expected Reply Format</Text>
+                <View style={styles.chipRow}>
                   {['text', 'email', 'phone', 'number', 'location', 'file'].map((v) => (
                     <TouchableOpacity
                       key={v}
-                      style={[styles.validChip, newValidation === v && styles.validChipActive]}
+                      style={[styles.chip, newValidation === v && styles.chipActive]}
                       onPress={() => setNewValidation(v)}
                     >
-                      <Text style={[styles.validChipText, newValidation === v && { color: '#fff' }]}>{v}</Text>
+                      <Text style={[styles.chipText, newValidation === v && styles.chipTextActive]}>{v}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
               </>
             )}
-            <Text style={styles.subtitle}>Attach Media / Saved Location to Send:</Text>
-            <View style={styles.validationRow}>
+
+            <Text style={styles.label}>Attachment</Text>
+            <View style={styles.chipRow}>
               {(['none', 'image', 'video', 'pdf', 'location'] as const).map((m) => (
                 <TouchableOpacity
                   key={m}
-                  style={[styles.validChip, newMediaType === m && styles.validChipActive]}
+                  style={[styles.chip, newMediaType === m && styles.chipActive]}
                   onPress={() => setNewMediaType(m)}
                 >
-                  <Text style={[styles.validChipText, newMediaType === m && { color: '#fff' }]}>{m}</Text>
+                  <Text style={[styles.chipText, newMediaType === m && styles.chipTextActive]}>{m}</Text>
                 </TouchableOpacity>
               ))}
             </View>
+
             {(newMediaType === 'image' || newMediaType === 'video' || newMediaType === 'pdf') && (
               <TextInput
                 style={styles.input}
-                placeholder={`Paste ${newMediaType.toUpperCase()} URL (https://...)`}
-                placeholderTextColor="#94a3b8"
+                placeholder={`${newMediaType.toUpperCase()} URL (https://...)`}
+                placeholderTextColor="#64748b"
                 autoCapitalize="none"
                 value={newMediaUrl}
                 onChangeText={setNewMediaUrl}
               />
             )}
+
             {newMediaType === 'location' && (
               <>
                 <TextInput
                   style={styles.input}
-                  placeholder="Location Name (e.g. Our Main Office)"
-                  placeholderTextColor="#94a3b8"
+                  placeholder="Location Title"
+                  placeholderTextColor="#64748b"
                   value={newLocName}
                   onChangeText={setNewLocName}
                 />
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                   <TextInput
                     style={[styles.input, { flex: 1 }]}
-                    placeholder="Latitude (e.g. 28.6139)"
-                    placeholderTextColor="#94a3b8"
+                    placeholder="Latitude"
+                    placeholderTextColor="#64748b"
                     keyboardType="numeric"
                     value={newLat}
                     onChangeText={setNewLat}
                   />
                   <TextInput
                     style={[styles.input, { flex: 1 }]}
-                    placeholder="Longitude (e.g. 77.2090)"
-                    placeholderTextColor="#94a3b8"
+                    placeholder="Longitude"
+                    placeholderTextColor="#64748b"
                     keyboardType="numeric"
                     value={newLng}
                     onChangeText={setNewLng}
@@ -808,16 +854,18 @@ export default function App() {
                 </View>
               </>
             )}
+
             <TouchableOpacity style={styles.btnPrimary} onPress={addQuestion}>
-              <Text style={styles.btnText}>+ Add Step to Flow</Text>
+              <Text style={styles.btnText}>Add to Flow</Text>
             </TouchableOpacity>
           </View>
         )}
 
         {tab === 'test' && (
           <View style={styles.card}>
-            <Text style={styles.title}>💬 Test Bot Conversation</Text>
+            <Text style={styles.cardTitle}>Test Bot</Text>
             <ScrollView style={styles.chatBox}>
+              {testReplies.length === 0 && <Text style={styles.mutedSmall}>Send a message below to preview your flow.</Text>}
               {testReplies.map((r, i) => (
                 <View key={i} style={[styles.msgBubble, r.from === 'user' ? styles.userMsg : styles.botMsg]}>
                   <Text style={styles.msgText}>{r.text}</Text>
@@ -828,7 +876,7 @@ export default function App() {
               <TextInput
                 style={[styles.input, { flex: 1 }]}
                 placeholder="Type a message..."
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor="#64748b"
                 value={testMsg}
                 onChangeText={setTestMsg}
                 onSubmitEditing={handleTestMessage}
@@ -838,37 +886,42 @@ export default function App() {
               </TouchableOpacity>
             </View>
             <TouchableOpacity
-              style={styles.btnSecondary}
+              style={styles.btnGhost}
               onPress={() => {
                 setTestReplies([]);
                 fetch(`${ENGINE_URL}/test/reset`, { method: 'POST' });
               }}
             >
-              <Text style={styles.btnSecText}>🗑️ Clear Chat & Reset</Text>
+              <Text style={styles.btnGhostText}>Reset Chat</Text>
             </TouchableOpacity>
           </View>
         )}
 
         {tab === 'data' && (
           <View style={styles.card}>
-            <Text style={styles.title}>📊 Collected Leads ({submissions.length})</Text>
-            <TouchableOpacity style={styles.btnPrimary} onPress={syncPendingNow}>
-              <Text style={styles.btnText}>🔄 Sync Pending Leads to Google Sheets</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.btnSecondary} onPress={fetchCloudLeads}>
-              <Text style={styles.btnSecText}>📥 Fetch Cloud Edge Leads</Text>
-            </TouchableOpacity>
-            {submissions.length === 0 && <Text style={styles.subtitle}>No leads yet.</Text>}
+            <Text style={styles.cardTitle}>Collected Leads ({submissions.length})</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity style={[styles.btnPrimary, { flex: 1 }]} onPress={syncPendingNow}>
+                <Text style={styles.btnText}>Sync Sheets</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.btnSecondary, { flex: 1 }]} onPress={fetchCloudLeads}>
+                <Text style={styles.btnSecText}>Refresh Cloud</Text>
+              </TouchableOpacity>
+            </View>
+            {submissions.length === 0 && <Text style={styles.mutedSmall}>No leads collected yet.</Text>}
             {submissions.slice(0, 50).map((sub) => (
               <View key={sub.id} style={styles.stepBox}>
-                <Text style={styles.stepType}>
-                  📱 +{sub.phoneNumber} • {sub.sheetSynced ? '✅ Synced' : '⏳ Pending'}
-                </Text>
+                <View style={styles.stepHeader}>
+                  <Text style={styles.stepType}>+{sub.phoneNumber}</Text>
+                  <Text style={[styles.badge, sub.sheetSynced ? styles.badgeOk : styles.badgeWarn]}>
+                    {sub.sheetSynced ? 'Synced' : 'Pending'}
+                  </Text>
+                </View>
                 <Text style={styles.stepText}>
-                  {Object.entries(sub.collected || {}).map(([k, v]) => `${k}: ${v}`).join(' • ')}
+                  {Object.entries(sub.collected || {}).map(([k, v]) => `${k}: ${v}`).join('  •  ')}
                 </Text>
                 {!sub.sheetSynced && sub.sheetError ? (
-                  <Text style={[styles.error, { fontSize: 11, marginTop: 4 }]}>Sheet Error: {sub.sheetError}</Text>
+                  <Text style={styles.errorSmall}>{sub.sheetError}</Text>
                 ) : null}
               </View>
             ))}
@@ -877,51 +930,44 @@ export default function App() {
 
         {tab === 'sheets' && (
           <View style={styles.card}>
-            <Text style={styles.title}>📋 Google Sheets Sync</Text>
+            <Text style={styles.cardTitle}>Google Sheets</Text>
             {sheetInfo.hasCredentials ? (
-              <Text style={[styles.subtitle, { color: '#22c55e' }]}>
-                ✅ Service Account Saved ({sheetInfo.clientEmail})
-              </Text>
-            ) : (
-              <Text style={styles.subtitle}>
-                Paste your Google Sheet URL/ID and Service Account JSON. Remember to share your Google Sheet with the Service Account email as Editor!
-              </Text>
-            )}
-            {sheetInfo.lastSheetError ? (
-              <Text style={styles.error}>Last Error: {sheetInfo.lastSheetError}</Text>
+              <Text style={styles.successBanner}>Connected: {sheetInfo.clientEmail}</Text>
             ) : null}
-            {errorMsg ? <Text style={styles.error}>{errorMsg}</Text> : null}
+            {sheetInfo.lastSheetError ? <Text style={styles.errorBanner}>{sheetInfo.lastSheetError}</Text> : null}
+            {errorMsg ? <Text style={styles.errorBanner}>{errorMsg}</Text> : null}
+
+            <Text style={styles.label}>Google Sheet URL or ID</Text>
             <TextInput
               style={styles.input}
-              placeholder="Google Sheet URL or Spreadsheet ID"
-              placeholderTextColor="#94a3b8"
+              placeholder="Paste Sheet URL or ID"
+              placeholderTextColor="#64748b"
               autoCapitalize="none"
               value={sheetId}
               onChangeText={setSheetId}
             />
+            <Text style={styles.label}>Sheet Tab Name</Text>
             <TextInput
               style={styles.input}
-              placeholder="Sheet Tab Name (default: Sheet1)"
-              placeholderTextColor="#94a3b8"
+              placeholder="Sheet1"
+              placeholderTextColor="#64748b"
               value={sheetName}
               onChangeText={setSheetName}
             />
+            <Text style={styles.label}>Service Account JSON</Text>
             <TextInput
-              style={[styles.input, { height: 110, textAlignVertical: 'top' }]}
+              style={[styles.input, { height: 100, textAlignVertical: 'top' }]}
               multiline
-              placeholder={sheetInfo.hasCredentials ? 'Leave blank to keep saved JSON, or paste new JSON...' : 'Paste Service Account JSON...'}
-              placeholderTextColor="#94a3b8"
+              placeholder={sheetInfo.hasCredentials ? 'Saved (paste new JSON to replace)' : 'Paste Service Account JSON'}
+              placeholderTextColor="#64748b"
               value={saJson}
               onChangeText={setSaJson}
             />
             <TouchableOpacity style={styles.btnPrimary} onPress={saveSheets}>
-              <Text style={styles.btnText}>💾 Save Sheets Config</Text>
+              <Text style={styles.btnText}>Save Configuration</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.btnSecondary} onPress={testSheetsConnection}>
-              <Text style={styles.btnSecText}>🧪 Test Sheet Connection</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.btnSecondary} onPress={syncPendingNow}>
-              <Text style={styles.btnSecText}>🔄 Sync Pending Leads Now</Text>
+              <Text style={styles.btnSecText}>Test Connection</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -931,45 +977,144 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a' },
-  loadingBox: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  loadingText: { marginTop: 12, color: '#94a3b8', fontSize: 16 },
-  logoText: { fontSize: 24, fontWeight: '800', color: '#128C7E', textAlign: 'center', marginBottom: 4 },
-  nav: { flexDirection: 'row', backgroundColor: '#1e293b', paddingVertical: 6, paddingHorizontal: 4 },
-  navItem: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 8 },
-  navActive: { backgroundColor: '#128C7E' },
-  navText: { color: '#fff', fontWeight: '600', fontSize: 11 },
-  body: { padding: 12, paddingBottom: 40 },
-  card: { backgroundColor: '#1e293b', padding: 18, borderRadius: 14, gap: 12 },
-  title: { fontSize: 18, fontWeight: '700', color: '#f8fafc' },
-  subtitle: { fontSize: 13, color: '#94a3b8' },
-  error: { color: '#f87171', fontSize: 13, fontWeight: '600' },
-  input: {
-    borderWidth: 1, borderColor: '#334155', borderRadius: 10, padding: 12,
-    fontSize: 14, color: '#f8fafc', backgroundColor: '#0f172a'
+  container: { flex: 1, backgroundColor: '#090d16' },
+  loadingBox: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10 },
+  brandTitle: { fontSize: 26, fontWeight: '800', color: '#10b981', textAlign: 'center' },
+  loadingText: { color: '#94a3b8', fontSize: 14 },
+  authBody: { padding: 20, paddingTop: 40 },
+  authSubtitle: { fontSize: 13, color: '#94a3b8', textAlign: 'center', marginBottom: 6 },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: '#0f1624',
+    borderBottomWidth: 1,
+    borderBottomColor: '#1e293b'
   },
-  btnPrimary: { backgroundColor: '#128C7E', padding: 14, borderRadius: 10, alignItems: 'center' },
-  btnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  btnSecondary: { borderWidth: 1.5, borderColor: '#128C7E', padding: 12, borderRadius: 10, alignItems: 'center' },
-  btnSecText: { color: '#128C7E', fontWeight: '600' },
-  statsRow: { flexDirection: 'row', justifyContent: 'space-around', marginVertical: 8 },
-  statBox: { alignItems: 'center' },
-  statNum: { fontSize: 24, fontWeight: '800', color: '#f8fafc' },
-  statLabel: { fontSize: 11, color: '#94a3b8', marginTop: 2 },
-  pairingBox: { padding: 14, backgroundColor: '#0f172a', borderRadius: 10, alignItems: 'center', gap: 6 },
-  pairingCode: { fontSize: 28, fontWeight: '800', color: '#22c55e', letterSpacing: 4 },
-  qr: { width: 220, height: 220, alignSelf: 'center', marginVertical: 10, backgroundColor: '#fff', borderRadius: 8 },
-  stepBox: { padding: 12, backgroundColor: '#0f172a', borderRadius: 10, gap: 4 },
-  stepType: { fontSize: 11, fontWeight: '700', color: '#128C7E' },
+  headerBrand: { fontSize: 20, fontWeight: '800', color: '#f8fafc', letterSpacing: 0.3 },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 20,
+    borderWidth: 1,
+    backgroundColor: '#090d16'
+  },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
+  statusPillText: { fontSize: 11, fontWeight: '700' },
+  nav: {
+    flexDirection: 'row',
+    backgroundColor: '#0f1624',
+    paddingHorizontal: 10,
+    paddingBottom: 10,
+    gap: 6
+  },
+  navItem: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 8 },
+  navActive: { backgroundColor: '#10b981' },
+  navText: { color: '#94a3b8', fontWeight: '600', fontSize: 12 },
+  navTextActive: { color: '#052e16', fontWeight: '700' },
+  body: { padding: 14, paddingBottom: 40, gap: 14 },
+  statsRow: { flexDirection: 'row', gap: 10 },
+  statCard: {
+    flex: 1,
+    backgroundColor: '#111827',
+    borderWidth: 1,
+    borderColor: '#1f2937',
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center'
+  },
+  statNum: { fontSize: 22, fontWeight: '800', color: '#f8fafc' },
+  statLabel: { fontSize: 11, color: '#64748b', marginTop: 2, fontWeight: '600' },
+  segmentWrap: {
+    flexDirection: 'row',
+    backgroundColor: '#111827',
+    borderRadius: 10,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: '#1f2937'
+  },
+  segmentBtn: { flex: 1, paddingVertical: 9, alignItems: 'center', borderRadius: 8 },
+  segmentActive: { backgroundColor: '#1e293b' },
+  segmentText: { color: '#64748b', fontWeight: '600', fontSize: 13 },
+  segmentTextActive: { color: '#10b981', fontWeight: '700' },
+  card: {
+    backgroundColor: '#111827',
+    borderWidth: 1,
+    borderColor: '#1f2937',
+    padding: 16,
+    borderRadius: 14,
+    gap: 10
+  },
+  cardTitle: { fontSize: 16, fontWeight: '700', color: '#f8fafc' },
+  label: { fontSize: 12, fontWeight: '600', color: '#94a3b8', marginTop: 2 },
+  mutedSmall: { fontSize: 12, color: '#64748b' },
+  linkText: { fontSize: 12, color: '#10b981', fontWeight: '600', alignSelf: 'flex-end' },
+  errorBanner: {
+    backgroundColor: '#450a0a',
+    borderWidth: 1,
+    borderColor: '#7f1d1d',
+    color: '#fca5a5',
+    padding: 10,
+    borderRadius: 8,
+    fontSize: 12
+  },
+  successBanner: {
+    backgroundColor: '#052e16',
+    borderWidth: 1,
+    borderColor: '#14532d',
+    color: '#86efac',
+    padding: 10,
+    borderRadius: 8,
+    fontSize: 12
+  },
+  errorSmall: { color: '#fca5a5', fontSize: 11, marginTop: 4 },
+  input: {
+    borderWidth: 1,
+    borderColor: '#1f2937',
+    borderRadius: 10,
+    padding: 12,
+    fontSize: 14,
+    color: '#f8fafc',
+    backgroundColor: '#090d16'
+  },
+  btnPrimary: { backgroundColor: '#10b981', padding: 13, borderRadius: 10, alignItems: 'center' },
+  btnText: { color: '#052e16', fontWeight: '800', fontSize: 14 },
+  btnSecondary: {
+    borderWidth: 1,
+    borderColor: '#334155',
+    backgroundColor: '#0f172a',
+    padding: 12,
+    borderRadius: 10,
+    alignItems: 'center'
+  },
+  btnSecText: { color: '#e2e8f0', fontWeight: '600', fontSize: 13 },
+  btnGhost: { padding: 10, alignItems: 'center' },
+  btnGhostText: { color: '#64748b', fontWeight: '600', fontSize: 12 },
+  pairingBox: { padding: 14, backgroundColor: '#090d16', borderRadius: 10, alignItems: 'center', gap: 4 },
+  pairingCode: { fontSize: 28, fontWeight: '800', color: '#10b981', letterSpacing: 4 },
+  qr: { width: 210, height: 210, alignSelf: 'center', marginVertical: 8, backgroundColor: '#fff', borderRadius: 10 },
+  stepBox: { padding: 12, backgroundColor: '#090d16', borderRadius: 10, borderWidth: 1, borderColor: '#1f2937', gap: 4 },
+  stepHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  stepType: { fontSize: 11, fontWeight: '700', color: '#10b981' },
   stepText: { fontSize: 13, color: '#e2e8f0', marginTop: 2 },
-  divider: { height: 1, backgroundColor: '#334155', marginVertical: 4 },
-  validationRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  validChip: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20, borderWidth: 1, borderColor: '#334155' },
-  validChipActive: { backgroundColor: '#128C7E', borderColor: '#128C7E' },
-  validChipText: { fontSize: 12, color: '#94a3b8', fontWeight: '600' },
-  chatBox: { maxHeight: 280, backgroundColor: '#0f172a', borderRadius: 10, padding: 10 },
+  deleteBtn: { color: '#f87171', fontSize: 11, fontWeight: '700' },
+  divider: { height: 1, backgroundColor: '#1f2937', marginVertical: 4 },
+  chipRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 18, borderWidth: 1, borderColor: '#1f2937', backgroundColor: '#090d16' },
+  chipActive: { backgroundColor: '#10b981', borderColor: '#10b981' },
+  chipText: { fontSize: 12, color: '#94a3b8', fontWeight: '600' },
+  chipTextActive: { color: '#052e16', fontWeight: '700' },
+  chatBox: { maxHeight: 260, backgroundColor: '#090d16', borderRadius: 10, padding: 10 },
   msgBubble: { padding: 10, borderRadius: 10, marginBottom: 6, maxWidth: '80%' },
-  userMsg: { backgroundColor: '#128C7E', alignSelf: 'flex-end' },
-  botMsg: { backgroundColor: '#334155', alignSelf: 'flex-start' },
-  msgText: { color: '#fff', fontSize: 14 }
+  userMsg: { backgroundColor: '#10b981', alignSelf: 'flex-end' },
+  botMsg: { backgroundColor: '#1e293b', alignSelf: 'flex-start' },
+  msgText: { color: '#fff', fontSize: 13 },
+  badge: { fontSize: 10, fontWeight: '700', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },
+  badgeOk: { backgroundColor: '#052e16', color: '#86efac' },
+  badgeWarn: { backgroundColor: '#451a03', color: '#fcd34d' }
 });

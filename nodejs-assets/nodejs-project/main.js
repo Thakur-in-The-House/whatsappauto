@@ -1,5 +1,29 @@
 try {
-  require('node:dns').setDefaultResultOrder('ipv4first');
+  const dns = require('node:dns');
+  dns.setDefaultResultOrder('ipv4first');
+  const currentServers = dns.getServers ? dns.getServers() : [];
+  if (!currentServers.length || currentServers.every((s) => s.startsWith('127.') || s === '::1')) {
+    dns.setServers(['8.8.8.8', '1.1.1.1', '8.8.4.4']);
+  }
+  const origLookup = dns.lookup.bind(dns);
+  dns.lookup = (hostname, options, callback) => {
+    let opts = options;
+    let cb = callback;
+    if (typeof opts === 'function') {
+      cb = opts;
+      opts = {};
+    }
+    origLookup(hostname, opts, (err, address, family) => {
+      if (!err) return cb(null, address, family);
+      dns.resolve4(hostname, (rErr, addresses) => {
+        if (rErr || !addresses || !addresses.length) return cb(err);
+        if (opts && opts.all) {
+          return cb(null, addresses.map((a) => ({ address: a, family: 4 })));
+        }
+        return cb(null, addresses[0], 4);
+      });
+    });
+  };
 } catch {}
 try {
   if (!globalThis.crypto) {

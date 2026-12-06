@@ -576,6 +576,39 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (url === '/cloud' && req.method === 'GET') {
+      const c = store.state.cloud || {};
+      return sendJson(res, 200, {
+        enabled: Boolean(c.enabled),
+        relayUrl: c.relayUrl || 'https://wabot-cloud-relay.pstech.workers.dev',
+        phoneNumberId: c.phoneNumberId || '',
+        hasAccessToken: Boolean(c.accessToken)
+      });
+    }
+
+    if (url === '/cloud' && req.method === 'PUT') {
+      const prev = store.state.cloud || {};
+      store.state.cloud = {
+        ...prev,
+        enabled: body.enabled !== undefined ? Boolean(body.enabled) : prev.enabled,
+        relayUrl: body.relayUrl || prev.relayUrl || 'https://wabot-cloud-relay.pstech.workers.dev',
+        phoneNumberId: body.phoneNumberId !== undefined ? String(body.phoneNumberId).trim() : prev.phoneNumberId,
+        accessToken: body.accessToken ? String(body.accessToken).trim() : prev.accessToken
+      };
+      store.save();
+      return sendJson(res, 200, { ok: true, phoneNumberId: store.state.cloud.phoneNumberId });
+    }
+
+    if (url === '/cloud/sync-payload' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        customerId: store.state.license?.customer?.customerId || '',
+        flow: store.state.flow,
+        sheets: store.state.sheets,
+        settings: store.state.settings,
+        cloud: store.state.cloud || {}
+      });
+    }
+
     if (url === '/sheets' && req.method === 'PUT') {
       const cleanId = extractSpreadsheetId(body.spreadsheetId);
       store.state.sheets = {
@@ -634,6 +667,7 @@ if (require.main === module) {
     } catch {}
     guard.startHeartbeat(() => ({
       whatsappStatus: waStatus,
+      cloudPhoneNumberId: store.state.cloud?.phoneNumberId || null,
       leadsToday: store.state.submissions.length,
       activeSessions: Object.keys(store.state.sessions).length,
       recentErrors: store.state.errors

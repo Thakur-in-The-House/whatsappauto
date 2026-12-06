@@ -106,6 +106,13 @@ export default function App() {
   const [sheetInfo, setSheetInfo] = useState<{ hasCredentials?: boolean; clientEmail?: string; lastSheetError?: string | null }>({});
   const [bootError, setBootError] = useState('');
 
+  // Official Meta Cloud API (Edge Relay)
+  const [cloudRelayUrl, setCloudRelayUrl] = useState('https://wabot-cloud-relay.pstech.workers.dev');
+  const [cloudPhoneNumberId, setCloudPhoneNumberId] = useState('');
+  const [cloudAccessToken, setCloudAccessToken] = useState('');
+  const [cloudSavedToken, setCloudSavedToken] = useState(false);
+  const [cloudStatusMsg, setCloudStatusMsg] = useState('');
+
   useEffect(() => {
     const sub = nodejs.channel.addListener('message', (msg: unknown) => {
       try {
@@ -126,11 +133,12 @@ export default function App() {
     });
 
     refreshStatus();
+    loadCloudConfig();
     const timer = setInterval(refreshStatus, 2500);
     return () => {
       clearInterval(timer);
-      sub?.remove?.();
-      netSub.remove();
+      (sub as any)?.remove?.();
+      (netSub as any)?.remove?.();
     };
   }, []);
 
@@ -178,6 +186,83 @@ export default function App() {
         lastSheetError: data.lastSheetError
       });
     } catch {}
+  }
+
+  async function loadCloudConfig() {
+    try {
+      const res = await fetch(`${ENGINE_URL}/cloud`);
+      const data = await res.json();
+      if (data.relayUrl) setCloudRelayUrl(data.relayUrl);
+      if (data.phoneNumberId) setCloudPhoneNumberId(data.phoneNumberId);
+      setCloudSavedToken(Boolean(data.hasAccessToken));
+    } catch {}
+  }
+
+  async function syncToCloudRelay(showAlert = true) {
+    setCloudStatusMsg('');
+    const targetRelay = cloudRelayUrl.trim().replace(/\/+$/, '');
+    const pid = cloudPhoneNumberId.trim();
+    if (!targetRelay || !pid) {
+      if (showAlert) Alert.alert('Missing Info', 'Enter Cloud Relay URL and Meta Phone Number ID.');
+      return;
+    }
+    try {
+      await fetch(`${ENGINE_URL}/cloud`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: true,
+          relayUrl: targetRelay,
+          phoneNumberId: pid,
+          ...(cloudAccessToken.trim() ? { accessToken: cloudAccessToken.trim() } : {})
+        })
+      });
+      const payloadRes = await fetch(`${ENGINE_URL}/cloud/sync-payload`);
+      const payload = await payloadRes.json();
+      const res = await fetch(`${targetRelay}/api/tenant/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phoneNumberId: pid,
+          accessToken: cloudAccessToken.trim() || payload.cloud?.accessToken,
+          customerId: payload.customerId,
+          flow: payload.flow,
+          sheets: payload.sheets,
+          settings: payload.settings
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Cloud sync failed');
+      setCloudAccessToken('');
+      setCloudSavedToken(true);
+      setCloudStatusMsg(`✅ Synced to Cloud Edge (${data.status || 'active'})`);
+      if (showAlert) Alert.alert('☁️ Synced!', 'Flow, Google Sheets & Meta Cloud API synced to Cloudflare Edge.');
+    } catch (err: any) {
+      setCloudStatusMsg(`❌ ${err?.message || 'Cloud sync failed'}`);
+      if (showAlert) Alert.alert('Cloud Sync Error', err?.message || 'Failed to sync');
+    }
+  }
+
+  async function fetchCloudLeads() {
+    const targetRelay = cloudRelayUrl.trim().replace(/\/+$/, '');
+    const pid = cloudPhoneNumberId.trim();
+    if (!targetRelay || !pid) {
+      Alert.alert('Not Linked', 'Set your Meta Phone Number ID on Home tab first.');
+      return;
+    }
+    try {
+      const res = await fetch(`${targetRelay}/api/tenant/leads?phoneNumberId=${encodeURIComponent(pid)}`);
+      const cloudLeads = await res.json();
+      if (!Array.isArray(cloudLeads)) throw new Error('Invalid cloud leads response');
+      setSubmissions((prev) => {
+        const seen = new Set(prev.map((x) => String(x.id)));
+        const merged = [...cloudLeads.filter((c) => !seen.has(String(c.id))), ...prev];
+        return merged;
+      });
+      Alert.alert('☁️ Cloud Leads', `Loaded ${cloudLeads.length} leads from Cloudflare Edge.`);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message || 'Failed to load cloud leads');
+    }
   }
 
   async function handleActivate() {
@@ -569,6 +654,40 @@ export default function App() {
                 <Text style={styles.btnSecText}>🔋 Enable Unrestricted Battery (24/7)</Text>
               </TouchableOpacity>
             )}
+
+            <View style={styles.divider} />
+            <Text style={styles.title}>☁️ Official Meta Cloud API (Ban-Free 24/7)</Text>
+            <Text style={styles.subtitle}>
+              Runs on Cloudflare Edge even when your phone is off or locked.
+            </Text>
+            {cloudStatusMsg ? <Text style={styles.subtitle}>{cloudStatusMsg}</Text> : null}
+            <TextInput
+              style={styles.input}
+              placeholder="Cloud Relay URL (https://wabot-cloud-relay...workers.dev)"
+              placeholderTextColor="#94a3b8"
+              autoCapitalize="none"
+              value={cloudRelayUrl}
+              onChangeText={setCloudRelayUrl}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Meta Phone Number ID (e.g. 100200300400)"
+              placeholderTextColor="#94a3b8"
+              keyboardType="numeric"
+              value={cloudPhoneNumberId}
+              onChangeText={setCloudPhoneNumberId}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder={cloudSavedToken ? 'Token saved (paste new to update)' : 'Meta Permanent Access Token (EAAG...)'}
+              placeholderTextColor="#94a3b8"
+              autoCapitalize="none"
+              value={cloudAccessToken}
+              onChangeText={setCloudAccessToken}
+            />
+            <TouchableOpacity style={styles.btnPrimary} onPress={() => syncToCloudRelay(true)}>
+              <Text style={styles.btnText}>☁️ Save & Sync Flow + Sheets to Cloud</Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -735,6 +854,9 @@ export default function App() {
             <Text style={styles.title}>📊 Collected Leads ({submissions.length})</Text>
             <TouchableOpacity style={styles.btnPrimary} onPress={syncPendingNow}>
               <Text style={styles.btnText}>🔄 Sync Pending Leads to Google Sheets</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.btnSecondary} onPress={fetchCloudLeads}>
+              <Text style={styles.btnSecText}>📥 Fetch Cloud Edge Leads</Text>
             </TouchableOpacity>
             {submissions.length === 0 && <Text style={styles.subtitle}>No leads yet.</Text>}
             {submissions.slice(0, 50).map((sub) => (
